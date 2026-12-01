@@ -2,7 +2,7 @@
 
 **不用在手机安装任何第三方 App，直接用手机里现成的 Gemini，通过官方远程 MCP 连接器指挥本地 Google Antigravity IDE 写代码、跑测试、查文件。**
 
-[![Version](https://img.shields.io/badge/version-v1.1.0-10b981)](#v110-核心升级专为移动弱网打造)
+[![Version](https://img.shields.io/badge/version-v1.2.0-10b981)](#v120-核心升级自愈型-20-节点-http2-隧道看门狗)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1)](#11-个-mcp-工具)
 [![OAuth](https://img.shields.io/badge/OAuth-2.1%20%2B%20PKCE-blue)](#鉴权机制)
@@ -26,7 +26,7 @@ Gemini 自带的联网搜索、语音输入、逻辑推理和本地 Antigravity 
 
 - **手机端零安装**：不装 APK、不加主屏幕网页，直接挂进官方 Gemini App。
 - **不需要云电脑**：家里台式机、公司电脑、闲置小主机，只要开着 Windows 就能用。
-- **v1.1.0 移动网络稳定性拉满**：25 秒硬封顶必交回执 + 180 秒指纹防重续接，彻底治好手机端 MCP 动不动超时断连、重试又双发任务的痛点。
+- **v1.2.0 无人值守 7×24 稳定性拉满**：HTTP/2 强制 TCP + `/ready` 假活识破 + 20 个官方 Cloudflare 边缘 IP 自动轮换看门狗，配合 25 秒硬封顶必交回执与 180 秒指纹防重续接，彻底告别 `530 / 1033` 掉线和弱网重试双发。
 
 ---
 
@@ -38,7 +38,20 @@ Gemini 自带的联网搜索、语音输入、逻辑推理和本地 Antigravity 
 
 ---
 
-## v1.1.0 核心升级：专为移动弱网打造
+## v1.2.0 核心升级：自愈型 20 节点 HTTP/2 隧道看门狗
+
+长期跑 Cloudflare Tunnel 最头疼的故障是 **`HTTP 530 / error code: 1033` 假活断连**：`cloudflared.exe` 进程明明还在任务管理器里，但实际活跃连接 `readyConnections` 已经掉成 `0`，传统只查进程名的看门狗永远不会重启它。**v1.2.0 从底层彻底治好：**
+
+1. **强制 HTTP/2 (TCP) + IPv4（附模板 `server/cloudflared.config.example.yml`）**
+   - 告别国内网络极易被限速/掐断的默认 UDP/QUIC，改走更稳的 TCP HTTP/2。
+2. **真健康探测（识破进程假活）**
+   - `server/watch_cloudflared.py` 绕过系统代理直接探测 `http://127.0.0.1:20241/ready`，只要超过 30 秒启动宽限期仍返回非 `200` 或 `readyConnections == 0`，立刻强杀假活进程。
+3. **20 个官方边缘 IP 自动轮换池（免疫 Fake-IP DNS 劫持）**
+   - 内置 Cloudflare Tunnel 官方 `region1` ×10 + `region2` ×10 共 **20 个真实边缘 IP**（组成 10 组双活槽位 + 1 组自动模式），通过 `--edge <ip>:7844` 直连，彻底绕开 Clash/VPN 等工具的 `198.18.x.x` Fake-IP DNS 漂移。某个节点不通自动切下一组，**Gemini 侧域名与 OAuth 授权零感知、无需重新配置**。
+
+---
+
+## 专为移动弱网打造（v1.1.0）
 
 手机端调远程 MCP 最常见两个致命坑：① 长任务在 50–60 秒附近直接被客户端/代理掐断；② 断连后用户点“重试”，本地又重复建了一个一模一样的会话。**v1.1.0 从协议层彻底解决：**
 

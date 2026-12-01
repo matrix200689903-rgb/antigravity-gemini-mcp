@@ -1,6 +1,7 @@
 # Secrets & Runtime State
 server/config.json
 server/oauth_store.json
+server/cloudflared_state.json
 server/*.log
 server/*.pid
 server/__pycache__/

@@ -1,0 +1,12 @@
+# Example Cloudflare Tunnel configuration (~/.cloudflared/config.yml)
+# Forces HTTP/2 (TCP) + IPv4 for high stability on restrictive networks.
+
+tunnel: <your-tunnel-uuid>
+credentials-file: C:\Users\<YourUser>\.cloudflared\<your-tunnel-uuid>.json
+protocol: http2
+edge-ip-version: "4"
+
+ingress:
+  - hostname: your-domain.example.com
+    service: http://localhost:18900
+  - service: http_status:404

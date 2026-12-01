@@ -2,7 +2,7 @@
 
 **Drive your local Google Antigravity IDE from the Gemini app already on your phone — zero app install, zero timeout disconnects, automatic retry recovery.**
 
-[![Version](https://img.shields.io/badge/version-v1.1.0-10b981)](#whats-new-in-v110--built-for-real-mobile-networks)
+[![Version](https://img.shields.io/badge/version-v1.2.0-10b981)](#whats-new-in-v120--self-healing-20-edge-ip-tunnel)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1)](#11-mcp-tools)
 [![OAuth](https://img.shields.io/badge/OAuth-2.1%20%2B%20PKCE-blue)](#authentication)
@@ -26,7 +26,7 @@ Gemini's web search, reasoning, voice input, and your local Antigravity IDE all 
 
 - **Zero install on your phone** — works inside the official Gemini app via Google's custom MCP connector.
 - **No cloud PC required** — runs on any Windows machine you leave powered on.
-- **Battle-tested for mobile networks (v1.1.0)** — 25-second hard-capped receipts + 180-second fingerprint deduplication prevent client disconnects and duplicate sessions.
+- **Battle-tested for 24/7 unattended reliability (v1.2.0)** — self-healing HTTP/2 tunnel watchdog with `/ready` zombie detection & 20-edge-IP automatic failover, plus 25s hard-capped receipts & 180s fingerprint deduplication.
 
 ---
 
@@ -38,7 +38,20 @@ Gemini's web search, reasoning, voice input, and your local Antigravity IDE all 
 
 ---
 
-## What's New in v1.1.0 — Built for Real Mobile Networks
+## What's New in v1.2.0 — Self-Healing 20-Edge-IP Tunnel
+
+Running Cloudflare Tunnel 24/7 behind restrictive ISPs or VPN/TUN software (like Clash Fake-IP) often fails with `HTTP 530 / Error 1033`: `cloudflared.exe` stays alive in Task Manager, yet holds `readyConnections: 0`, so simple process-name watchdogs never restart it. **v1.2.0 eliminates silent tunnel death:**
+
+1. **Forced HTTP/2 (TCP) + IPv4 (`server/cloudflared.config.example.yml`)**
+   - Replaces default UDP/QUIC (`7844/udp`) — frequently throttled or dropped by carriers — with stable TCP HTTP/2.
+2. **Real Readiness Probe (`/ready` Zombie Detection)**
+   - `server/watch_cloudflared.py` probes `http://127.0.0.1:20241/ready` directly (bypassing system proxies). Whenever `readyConnections == 0` past the 30s startup grace window, it terminates the zombie process automatically.
+3. **20-Node Official Edge IP Failover Pool (Fake-IP Safe)**
+   - Rotates across **20 official Cloudflare Tunnel edge IPs** (`region1` ×10 + `region2` ×10 paired into 10 dual-region slots + 1 auto slot) using direct `--edge <ip>:7844` flags — completely bypassing local DNS/Fake-IP hijacking while keeping your Gemini MCP URL and OAuth session untouched.
+
+---
+
+## Built for Real Mobile Networks (v1.1.0)
 
 Mobile MCP clients and cloud proxies silently drop connections if a tool call hangs for 50–60 seconds — and tapping **Retry** in naive implementations spawns duplicate coding sessions. **v1.1.0 solves both permanently:**
 
