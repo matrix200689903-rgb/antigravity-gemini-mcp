@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1)](#11-mcp-tools)
 [![OAuth](https://img.shields.io/badge/OAuth-2.1%20%2B%20PKCE-blue)](#authentication)
-[![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](#requirements)
+[![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](#prerequisites-checklist-read-before-installing)
 
 > **[中文文档 (README.zh-CN.md)](README.zh-CN.md)** · Companion native Android client: **[antigravity-remote](https://github.com/zz327455573/antigravity-remote)**
 
@@ -114,14 +114,17 @@ The two are complementary: use the **MCP bridge** for *"think + research + dispa
 
 ---
 
-## Requirements
+## Prerequisites Checklist (Read Before Installing)
 
-| Side | Needs |
+Make sure you have all of the following before setting up — otherwise Gemini will not be able to reach your machine:
+
+| Requirement | Details |
 |---|---|
-| Windows host | Windows 10/11, Python 3.9+, Google Antigravity IDE running |
-| Phone | The Gemini app (or `gemini.google.com`) |
-| Network | **Public HTTPS domain with a trusted CA certificate** — Gemini's backend rejects self-signed certs and plain HTTP |
-| Optional | A domain on Cloudflare (free named tunnel for a permanent URL) |
+| **Always-on Windows 10/11 PC** | A home desktop, mini PC, laptop, or Windows cloud PC. **Disable auto-sleep / lid-close sleep** (locking the screen is fine, sleeping drops the tunnel). **Windows only** — macOS and Linux are not supported yet (`agentapi.bat` + Win32 watchdog). |
+| **Google Antigravity IDE open** | Antigravity IDE must stay running on that Windows machine (the gateway routes tasks to active `hub_*.json` instances). |
+| **Python 3.9+** | Installed and available in `PATH` (`python` / `pythonw`). |
+| **Public HTTPS Tunnel + Domain** | Gemini's cloud backend rejects plain HTTP and self-signed certs. For permanent use, you need **`cloudflared`** + **a domain managed on Cloudflare** (a free `trycloudflare.com` quick tunnel works for a 5-minute test, but its URL changes on every restart). |
+| **Gemini Account with Custom MCP** | Must be added once on the **web** (`gemini.google.com` → Settings → Connected Apps → Add a custom app; the mobile app syncs it automatically). Some restricted regions or managed Workspace accounts may have custom connectors disabled. |
 
 ---
 
@@ -169,12 +172,28 @@ python gateway.py
 
 ### 2. Expose a Public HTTPS Endpoint
 
+**Option A — 5-minute quick test (no domain needed, temporary URL):**
+
 ```bash
-cloudflared tunnel --url http://127.0.0.1:18900   # Quick test (random URL)
-cloudflared tunnel run agy-remote                 # Named tunnel + your domain (recommended)
+winget install Cloudflare.cloudflared
+cloudflared tunnel --url http://127.0.0.1:18900
 ```
 
-A named tunnel on your own domain is strongly recommended — Gemini stores the connector URL, whereas a temporary `trycloudflare.com` URL changes on restart.
+**Option B — Permanent named tunnel on your own Cloudflare domain (recommended):**
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create agy-remote
+cloudflared tunnel route dns agy-remote your-domain.example.com
+```
+
+Copy `server/cloudflared.config.example.yml` to `%USERPROFILE%\.cloudflared\config.yml`, fill in your tunnel UUID and domain (keep `protocol: http2` and `edge-ip-version: "4"`), then run:
+
+```bash
+cloudflared tunnel run agy-remote
+```
+
+*(For 24/7 self-healing with 20-edge-IP failover, schedule `pythonw.exe server\watch_cloudflared.py` every 1 minute in Windows Task Scheduler, setting `CLOUDFLARED_EXE` and `CLOUDFLARED_TUNNEL` env vars if needed.)*
 
 ### 3. Connect Gemini
 

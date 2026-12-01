@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1)](#11-个-mcp-工具)
 [![OAuth](https://img.shields.io/badge/OAuth-2.1%20%2B%20PKCE-blue)](#鉴权机制)
-[![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](#环境要求)
+[![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](#前置条件检查清单部署前必看)
 
 > **[English README](README.md)** · 同源原生安卓全盘遥控客户端：**[antigravity-remote](https://github.com/zz327455573/antigravity-remote)**
 
@@ -97,14 +97,17 @@ Gemini 自带的联网搜索、语音输入、逻辑推理和本地 Antigravity 
 
 ---
 
-## 环境要求
+## 前置条件检查清单（部署前必看）
 
-| 端 | 要求 |
+下手前请先确认以下 5 项条件都满足，否则 Gemini 手机端无法连上你的电脑：
+
+| 前置条件 | 具体说明 |
 |---|---|
-| Windows 主机 | Windows 10/11，Python 3.9+，保持 Google Antigravity IDE 开启 |
-| 手机端 | 官方 Gemini App（或网页端 `gemini.google.com`） |
-| 网络 | **具备受信任 CA 证书的公网 HTTPS 域名**（Gemini 后端不接受纯 HTTP 或自签名证书） |
-| 推荐方案 | Cloudflare Tunnel（免费自带受信任 HTTPS 证书，稳定不掉线） |
+| **一台不休眠的 Windows 10/11 电脑** | 家用台式机、闲置小主机、笔记本或 Windows 云电脑均可。**必须关闭系统自动休眠/合盖睡眠**（锁屏不影响，休眠会断连）。**目前仅支持 Windows**（依赖 `agentapi.bat` 与 Win32 看门狗，暂不支持 macOS / Linux）。 |
+| **保持 Google Antigravity IDE 开启** | Antigravity 窗口需常驻运行，网关通过本地 `hub_*.json` 调度在线实例。 |
+| **Python 3.9+** | 已安装并加入环境变量 `PATH`（`python` / `pythonw` 可用）。 |
+| **公网 HTTPS 隧道 + 自有域名** | Gemini 后端不接受纯 HTTP 或自签名证书。长期稳定使用需安装 **`cloudflared`** 并准备**一个托管在 Cloudflare 的域名**（没有域名可先用 `trycloudflare.com` 免费临时域名体验 5 分钟，但每次重启地址都会变）。 |
+| **支持自定义 MCP 的 Gemini 账号** | 首次添加必须在**网页端** `gemini.google.com` 操作（手机 App 无添加入口，网页添加后自动同步到手机）。请确认账号已开放 `Connected Apps → Add a custom app`（部分受限地区或企业 Workspace 账号默认关闭）。 |
 
 ---
 
@@ -151,10 +154,28 @@ python gateway.py
 
 ### 2. 暴露公网 HTTPS 入口
 
+**方式 A — 5 分钟快速体验（无需域名，临时随机地址）：**
+
 ```bash
-cloudflared tunnel --url http://127.0.0.1:18900   # 快速体验（随机临时域名）
-cloudflared tunnel run agy-remote                 # 命名隧道绑定自有域名（长期使用强烈推荐）
+winget install Cloudflare.cloudflared
+cloudflared tunnel --url http://127.0.0.1:18900
 ```
+
+**方式 B — 长期固定域名（托管在 Cloudflare 的自有域名，强烈推荐）：**
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create agy-remote
+cloudflared tunnel route dns agy-remote your-domain.example.com
+```
+
+将 `server/cloudflared.config.example.yml` 复制到 `%USERPROFILE%\.cloudflared\config.yml`，填入你的隧道 UUID 和域名（保留 `protocol: http2` 与 `edge-ip-version: "4"`），然后启动：
+
+```bash
+cloudflared tunnel run agy-remote
+```
+
+*（如需 7×24 自愈与 20 节点边缘 IP 自动轮换：在 Windows 计划任务中每 1 分钟静默执行 `pythonw.exe server\watch_cloudflared.py`，必要时通过环境变量 `CLOUDFLARED_EXE` 和 `CLOUDFLARED_TUNNEL` 指定路径与隧道名。）*
 
 ### 3. 接入 Gemini
 
