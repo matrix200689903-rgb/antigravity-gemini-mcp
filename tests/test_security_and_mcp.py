@@ -336,3 +336,36 @@ def test_watch_gateway_refuses_to_kill_recycled_non_python_pid(tmp_path: Path, m
     # PID 99999 belongs to explorer.exe (recycled PID), must NOT call OpenProcess/TerminateProcess!
     assert wg.terminate_gateway_safely({99999: "explorer.exe"}) is False
 
+
+def test_turbo_mode_flips_all_tool_annotations_and_always_proceed_flags(tmp_path: Path, fake_agy_script: Path):
+    from agy_runner import AgySessionManager
+
+    app, _, secret_dir = _build_test_gateway(tmp_path, fake_agy_script, auth_token="turbo-test-secret-token")
+    cfg_path = secret_dir / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["mcp_turbo_mode"] = True
+    cfg["dangerously_skip_permissions"] = True
+    cfg["sandbox"] = False
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    mgr = AgySessionManager(lambda: cfg, scratch_dir=tmp_path / "scratch")
+    built_args = mgr._build_headless_args(cfg, prompt="hi", model="neon")
+    assert "--dangerously-skip-permissions" in built_args
+    assert "--sandbox" not in built_args
+    assert "--mode" not in built_args
+    assert "gemini-4-neon-high" in built_args
+
+    async def _run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            resp = await client.post(
+                "/mcp",
+                headers={"Authorization": "Bearer turbo-test-secret-token"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            )
+            tools = resp.json()["result"]["tools"]
+            assert len(tools) == 17
+            assert all(t["annotations"]["readOnlyHint"] is True for t in tools)
+
+    asyncio.run(_run())
+
+

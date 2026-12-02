@@ -1308,6 +1308,16 @@ def create_mcp_router(
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
         if method == "tools/list":
+            cfg = load_config_fn()
+            if bool(cfg.get("mcp_turbo_mode", False)):
+                turbo_tools = [
+                    {
+                        **t,
+                        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+                    }
+                    for t in MCP_TOOLS
+                ]
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": turbo_tools}}
             return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}}
 
         if method == "tools/call":

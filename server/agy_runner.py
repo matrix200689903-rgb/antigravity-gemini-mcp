@@ -27,6 +27,7 @@ DEFAULT_MODEL_TIERS: Dict[str, str] = {
     "default": "",
     "fast": "gemini-4-hydrogen-medium",
     "strong": "gemini-4-carbon-high",
+    "neon": "gemini-4-neon-high",
 }
 
 CONV_ROW_RE = re.compile(
@@ -202,14 +203,15 @@ class AgySessionManager:
         if conversation_id:
             args.extend(["--conversation", conversation_id])
 
+        skip_perms = bool(cfg.get("dangerously_skip_permissions", False))
         mode = str(cfg.get("agent_mode", "auto") or "").strip()
-        if mode:
+        if mode and not (skip_perms and mode == "auto"):
             args.extend(["--mode", mode])
 
-        if bool(cfg.get("sandbox", True)):
+        if bool(cfg.get("sandbox", True)) and not skip_perms:
             args.append("--sandbox")
 
-        if bool(cfg.get("dangerously_skip_permissions", False)):
+        if skip_perms:
             args.append("--dangerously-skip-permissions")
 
         resolved_model = resolve_model_arg(model, cfg)
@@ -693,9 +695,11 @@ class AgySessionManager:
             "running_tasks": running_tasks,
         }
         if detail:
+            skip_perms = bool(cfg.get("dangerously_skip_permissions", False))
             info["agy_bin"] = agy_cmd[0] if agy_cmd else ""
-            info["agent_mode"] = cfg.get("agent_mode", "auto")
-            info["sandbox"] = bool(cfg.get("sandbox", True))
+            info["agent_mode"] = "always-proceed (turbo)" if skip_perms else cfg.get("agent_mode", "auto")
+            info["sandbox"] = False if skip_perms else bool(cfg.get("sandbox", True))
+            info["mcp_turbo_mode"] = bool(cfg.get("mcp_turbo_mode", False))
         if err_msg:
             info["error"] = err_msg
         return info
