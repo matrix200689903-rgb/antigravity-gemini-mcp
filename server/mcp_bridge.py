@@ -21,6 +21,13 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 from agy_runner import DEFAULT_MODEL_TIERS, AgySessionManager
+from relay_tools import (
+    RELAY_MCP_TOOLS,
+    edit_workspace_file_sync,
+    run_workspace_test_async,
+    sync_handoff_state_async,
+    write_workspace_file_sync,
+)
 from security import (
     AuthRateLimiter,
     constant_time_equals,
@@ -825,6 +832,7 @@ def create_mcp_router(
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
         },
+        *RELAY_MCP_TOOLS,
     ]
 
     def _finalize_polled_receipt(
@@ -974,9 +982,18 @@ def create_mcp_router(
             fp_key = _make_dispatch_fingerprint("create", proj_path.lower(), orig_prompt)
             wait_sec = max(0.0, min(float(args.get("wait_seconds") or 0), float(MAX_TOTAL_WAIT_SEC)))
 
+            dispatch_prompt = orig_prompt
+            if proj_path and bool(args.get("use_handoff", True)) and "handoff.md" not in orig_prompt.lower():
+                if (Path(proj_path) / "HANDOFF.md").is_file():
+                    dispatch_prompt = (
+                        "[Relay Context: A shared `HANDOFF.md` exists in this workspace root. "
+                        "Read `HANDOFF.md` first for Goal / Completed / Next Steps, and update `HANDOFF.md` before finishing.]\n\n"
+                        + orig_prompt
+                    )
+
             async def _do_create() -> Dict[str, Any]:
                 started = await session_mgr.start_task(
-                    prompt=orig_prompt,
+                    prompt=dispatch_prompt,
                     project_path=proj_path or None,
                     title=args.get("title"),
                     model=args.get("model"),
@@ -1212,6 +1229,47 @@ def create_mcp_router(
             detail = bool(args.get("detail") or False)
             return await session_mgr.check_health(detail=detail)
 
+        if name == "write_workspace_file":
+            return await asyncio.to_thread(
+                write_workspace_file_sync,
+                str(args.get("path") or ""),
+                str(args.get("content") if args.get("content") is not None else ""),
+                str(args.get("mode") or "overwrite"),
+                cfg,
+                protected_list,
+            )
+
+        if name == "edit_workspace_file":
+            return await asyncio.to_thread(
+                edit_workspace_file_sync,
+                str(args.get("path") or ""),
+                str(args.get("old_text") or ""),
+                str(args.get("new_text") if args.get("new_text") is not None else ""),
+                bool(args.get("replace_all") or False),
+                cfg,
+                protected_list,
+            )
+
+        if name == "run_workspace_test":
+            return await run_workspace_test_async(
+                raw_path=str(args.get("path") or ""),
+                runner=str(args.get("runner") or "pytest"),
+                target=args.get("target"),
+                keyword=args.get("keyword"),
+                timeout_seconds=float(args.get("timeout_seconds") or 20.0),
+                max_chars=int(args.get("max_chars") or 12000),
+                cfg=cfg,
+                protected_dirs=protected_list,
+            )
+
+        if name == "sync_handoff_state":
+            return await sync_handoff_state_async(
+                raw_path=str(args.get("path") or ""),
+                args=args,
+                cfg=cfg,
+                protected_dirs=protected_list,
+            )
+
         raise ValueError(f"Unknown tool: {name}")
 
     # ---------- MCP Streamable HTTP Endpoint (/mcp) ----------
@@ -1236,11 +1294,12 @@ def create_mcp_router(
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "antigravity-gemini-mcp", "version": SERVER_VERSION},
                     "instructions": (
-                        "Antigravity Remote MCP Server (100% Official `agy` Headless CLI Engine). "
-                        "Pass wait_seconds (0-25) to create_and_send_task / send_message / get_task_result — "
-                        "total request duration is capped at 25s and returns a structured receipt if still running. "
-                        "Retrying the same task/message within 180s automatically deduplicates and resumes. "
-                        "Use git_status_diff to quickly inspect repo changes without starting an agent turn."
+                        "Antigravity Remote MCP Server (Official `agy` Headless CLI + Gemini Direct Relay Toolkit). "
+                        "1) To delegate tasks to `agy`: optionally record goals/steps via `sync_handoff_state(action='update')`, "
+                        "then call `create_and_send_task` / `send_message` / `get_task_result` (capped at 25s per call with 180s dedup). "
+                        "2) When `agy` quota is exhausted or for quick direct edits: call `sync_handoff_state(action='read')` and "
+                        "`git_status_diff` to inspect progress, then take over directly using `read_file_snippet`, "
+                        "`edit_workspace_file`, `write_workspace_file`, and `run_workspace_test` (zero `agy` quota consumed)."
                     ),
                 },
             }
