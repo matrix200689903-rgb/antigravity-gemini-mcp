@@ -1,253 +1,38 @@
+"""
+Antigravity Gemini MCP Local Gateway (v2.0.0)
+- 100% compliant with Google Antigravity December 2026 Terms of Service (Section 6):
+  delegates tasks solely through the unmodified official `agy` CLI in headless mode (`agy -p --output-format stream-json`).
+- Hardened local & remote access: loopback-only default bind, OAuth 2.1 + PKCE, brute-force rate limiting,
+  and strict `workspace_roots` filesystem sandboxing.
+"""
+from __future__ import annotations
+
 import json
+import logging
 import os
-import re
-import sqlite3
-import subprocess
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import uvicorn
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-BASE_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = BASE_DIR / "config.json"
-
-ANTIGRAVITY_HOME = Path(os.path.expandvars(r"%USERPROFILE%\.gemini\antigravity"))
-DAEMON_DIR = ANTIGRAVITY_HOME / "daemon"
-BRAIN_DIR = ANTIGRAVITY_HOME / "brain"
-CONVERSATIONS_DIR = ANTIGRAVITY_HOME / "conversations"
-AGENTAPI_BAT = ANTIGRAVITY_HOME / "bin" / "agentapi.bat"
-
-
-def load_config() -> Dict[str, Any]:
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-app = FastAPI(title="反重力遥控网关", version="1.1.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["WWW-Authenticate", "Mcp-Session-Id", "*"],
+from agy_runner import AgySessionManager
+from mcp_bridge import SERVER_VERSION, create_mcp_router
+from security import (
+    AuthRateLimiter,
+    constant_time_equals,
+    is_valid_configured_token,
+    resolve_sandboxed_path,
 )
 
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_CONFIG_PATH = BASE_DIR / "config.json"
 
-@app.middleware("http")
-async def _mcp_debug_logger(request: Request, call_next):
-    path = request.url.path
-    if path.startswith("/mcp") or path.startswith("/.well-known") or path.startswith("/oauth"):
-        resp = await call_next(request)
-        try:
-            log_file = BASE_DIR / "mcp_debug.log"
-            ts = time.strftime("%Y-%m-%d %H:%M:%S")
-            ua = request.headers.get("user-agent", "")[:80]
-            origin = request.headers.get("origin", "")
-            has_auth = "yes" if request.headers.get("authorization") else "no"
-            line = f"[{ts}] {request.method} {path} -> {resp.status_code} | auth={has_auth} | origin={origin} | ua={ua}\n"
-            with open(log_file, "a", encoding="utf-8") as f:
-                f.write(line)
-        except Exception:
-            pass
-        return resp
-    return await call_next(request)
-
-
-def verify_token(
-    x_auth_token: Optional[str] = Header(default=None),
-    token: Optional[str] = Query(default=None),
-):
-    expected = load_config().get("auth_token", "")
-    if not expected:
-        return
-    provided = x_auth_token or token
-    if provided != expected:
-        raise HTTPException(status_code=401, detail="访问密码错误")
-
-
-def get_all_active_hubs() -> List[Dict[str, Any]]:
-    hub_files = sorted(
-        DAEMON_DIR.glob("hub_*.json"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    active: List[Dict[str, Any]] = []
-    for hf in hub_files:
-        try:
-            with open(hf, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            port = data.get("httpPort")
-            if port:
-                req = urllib.request.Request(f"http://127.0.0.1:{port}/healthz", method="GET")
-                with urllib.request.urlopen(req, timeout=1.5) as resp:
-                    if resp.status == 200:
-                        data["_hubFile"] = hf.name
-                        active.append(data)
-        except Exception:
-            continue
-    return active
-
-
-def get_active_hub() -> Dict[str, Any]:
-    hubs = get_all_active_hubs()
-    if not hubs:
-        raise HTTPException(status_code=503, detail="未检测到运行中的 Antigravity 服务，请确认桌面端已启动")
-    return hubs[0]
-
-
-def call_ls_rpc_on_hub(hub: Dict[str, Any], method: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    port = hub["httpPort"]
-    token = hub["csrfToken"]
-    url = f"http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{method}"
-    req = urllib.request.Request(
-        url,
-        method="POST",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-codeium-csrf-token": token,
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            raw = resp.read().decode("utf-8")
-            return json.loads(raw) if raw.strip() else {}
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace")
-        raise HTTPException(status_code=e.code, detail=f"引擎调用失败: {body}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"引擎通信异常: {e}")
-
-
-def call_ls_rpc(method: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    return call_ls_rpc_on_hub(get_active_hub(), method, payload)
-
-
-def _normalize_win_path(p: str) -> str:
-    if not p:
-        return ""
-    return os.path.normpath(p).rstrip("\\/").lower()
-
-
-def find_hub_for_project(project_path: Optional[str]) -> Optional[Dict[str, Any]]:
-    target = _normalize_win_path(project_path or "")
-    if not target:
-        return None
-    for hub in get_all_active_hubs():
-        try:
-            live_data = call_ls_rpc_on_hub(hub, "GetAllCascadeTrajectories", {})
-            for info in live_data.get("trajectorySummaries", {}).values():
-                workspaces = (info.get("trajectoryMetadata") or {}).get("workspaces") or []
-                for ws in workspaces:
-                    wpath = _normalize_win_path(uri_to_win_path(ws.get("workspaceFolderAbsoluteUri", "")))
-                    if wpath and wpath == target:
-                        return hub
-        except Exception:
-            continue
-    return None
-
-
-def run_agentapi(args: List[str], cwd: Optional[str] = None, hub: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    if not AGENTAPI_BAT.exists():
-        raise HTTPException(status_code=500, detail=f"未找到 agentapi.bat: {AGENTAPI_BAT}")
-    work_dir = cwd if cwd and os.path.isdir(cwd) else str(BASE_DIR)
-    env = os.environ.copy()
-    try:
-        target_hub = hub or get_active_hub()
-        env["ANTIGRAVITY_LS_ADDRESS"] = f"127.0.0.1:{target_hub['httpPort']}"
-        if target_hub.get("csrfToken"):
-            env["ANTIGRAVITY_CSRF_TOKEN"] = target_hub["csrfToken"]
-    except HTTPException:
-        pass
-    proc = subprocess.run(
-        ["cmd", "/c", str(AGENTAPI_BAT)] + args,
-        cwd=work_dir,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-    )
-    out = (proc.stdout or "").strip()
-    err = (proc.stderr or "").strip()
-    if proc.returncode != 0:
-        raise HTTPException(status_code=500, detail=f"agentapi 执行失败: {err or out}")
-    try:
-        return json.loads(out)
-    except Exception:
-        return {"raw": out}
-
-
-def extract_user_prompt(raw: str) -> str:
-    m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw, re.DOTALL)
-    if m:
-        return m.group(1).strip()
-    return raw.strip()
-
-
-def uri_to_win_path(uri: str) -> str:
-    if not uri:
-        return ""
-    if uri.startswith("file:///"):
-        p = urllib.parse.unquote(uri[8:])
-        return os.path.normpath(p)
-    return uri
-
-
-def extract_db_workspace(db_path: Path) -> str:
-    try:
-        conn = sqlite3.connect(str(db_path))
-        row = conn.execute("SELECT data FROM trajectory_metadata_blob LIMIT 1").fetchone()
-        conn.close()
-        if row and row[0]:
-            m = re.search(rb"file:///[^\x00-\x1f\x7f\"'<>]+", row[0])
-            if m:
-                uri = m.group(0).decode("utf-8", errors="ignore")
-                return uri_to_win_path(uri)
-    except Exception:
-        pass
-    return ""
-
-
-def read_transcript_summary(cid: str) -> Dict[str, Any]:
-    tfile = BRAIN_DIR / cid / ".system_generated" / "logs" / "transcript.jsonl"
-    if not tfile.exists():
-        return {"title": "", "step_count": 0}
-    first_prompt = ""
-    count = 0
-    try:
-        with open(tfile, "r", encoding="utf-8", errors="replace") as f:
-            for i, line in enumerate(f):
-                if i > 15:
-                    break
-                line = line.strip()
-                if not line:
-                    continue
-                count += 1
-                if not first_prompt:
-                    try:
-                        obj = json.loads(line)
-                        if obj.get("type") == "USER_INPUT":
-                            txt = extract_user_prompt(obj.get("content", ""))
-                            first_prompt = txt.replace("\n", " ")[:40]
-                            break
-                    except Exception:
-                        pass
-    except Exception:
-        pass
-    return {"title": first_prompt, "step_count": count}
-
-
-# ---------- Pydantic Models ----------
 
 class CreateProjectReq(BaseModel):
     name: str
@@ -266,578 +51,392 @@ class SendMessageReq(BaseModel):
     model: Optional[str] = None
 
 
-# ---------- Routes ----------
-
-@app.get("/api/ping")
-def ping(_: None = Depends(verify_token)):
-    hub = get_active_hub()
-    return {
-        "ok": True,
-        "version": hub.get("lsVersion", "unknown"),
-        "httpPort": hub.get("httpPort"),
-        "serverTime": int(time.time()),
-    }
-
-
-@app.get("/api/models")
-def list_models(_: None = Depends(verify_token)):
-    try:
-        data = call_ls_rpc("GetCascadeModelConfigData", {})
-        models = []
-        for m in data.get("clientModelConfigs", []):
-            label = m.get("label", "")
-            mid = m.get("modelOrAlias", {}).get("model", "")
-            quota = m.get("quotaInfo", {}).get("remainingFraction", 1.0)
-            if label and mid:
-                models.append({
-                    "id": mid,
-                    "name": f"{label} ({int(quota * 100)}%)",
-                    "shortName": label,
-                    "quota": int(quota * 100),
-                })
-        if models:
-            return {"models": models}
-    except Exception:
-        pass
-    return {
-        "models": [
-            {"id": "MODEL_PLACEHOLDER_M526", "name": "Gemini 4 Hydrogen (Medium)", "shortName": "Gemini 4 Hydrogen (Medium)", "quota": 100},
-            {"id": "MODEL_PLACEHOLDER_M318", "name": "Gemini 3.8 Flash (High)", "shortName": "Gemini 3.8 Flash (High)", "quota": 100},
-            {"id": "MODEL_PLACEHOLDER_M418", "name": "Gemini 4 Argon (Medium)", "shortName": "Gemini 4 Argon (Medium)", "quota": 100},
-        ]
-    }
+def _build_logger(log_path: Path) -> logging.Logger:
+    logger_name = f"agy_mcp_gateway.{abs(hash(str(log_path)))}"
+    logger = logging.getLogger(logger_name)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if not logger.handlers:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            log_path,
+            maxBytes=2 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+            delay=True,
+        )
+        handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", "%Y-%m-%d %H:%M:%S"))
+        logger.addHandler(handler)
+    return logger
 
 
-@app.get("/api/projects")
-def list_projects(_: None = Depends(verify_token)):
-    cfg = load_config()
-    roots = cfg.get("workspace_roots", [])
-    projects: List[Dict[str, Any]] = []
-    seen = set()
+def create_gateway_app(
+    config_path: Optional[Path] = None,
+    state_dir: Optional[Path] = None,
+) -> FastAPI:
+    cfg_file = (config_path or DEFAULT_CONFIG_PATH).resolve()
+    runtime_dir = (state_dir or cfg_file.parent).resolve()
+    protected_dirs = [BASE_DIR.resolve(), runtime_dir]
 
-    def add_proj(p_str: str, mtime_val: Optional[int] = None):
-        if not p_str:
-            return
-        p = Path(p_str)
-        if not p.exists() or not p.is_dir():
-            return
-        cpath = str(p.resolve())
-        low = cpath.lower()
-        if low in seen:
-            return
-        seen.add(low)
-        projects.append({
-            "name": p.name or cpath,
-            "path": cpath,
-            "mtime": mtime_val if mtime_val is not None else int(p.stat().st_mtime),
-        })
+    def load_config() -> Dict[str, Any]:
+        if not cfg_file.exists():
+            return {}
+        with open(cfg_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
 
-    # 1. Projects from live trajectories
-    try:
-        live_data = call_ls_rpc("GetAllCascadeTrajectories", {})
-        for info in live_data.get("trajectorySummaries", {}).values():
-            workspaces = (info.get("trajectoryMetadata") or {}).get("workspaces") or []
-            if workspaces:
-                add_proj(uri_to_win_path(workspaces[0].get("workspaceFolderAbsoluteUri", "")))
-    except Exception:
-        pass
+    init_cfg = load_config()
+    cors_origins = init_cfg.get("cors_origins") or ["https://gemini.google.com"]
+    logger = _build_logger(runtime_dir / "mcp_debug.log")
+    rate_limiter = AuthRateLimiter(
+        max_failures=int(init_cfg.get("max_auth_failures", 10)),
+        window_sec=float(init_cfg.get("auth_lockout_seconds", 600.0)),
+    )
+    session_mgr = AgySessionManager(load_config_fn=load_config, scratch_dir=runtime_dir / "scratch")
 
-    # 2. Projects discovered in historical conversation DBs
-    if CONVERSATIONS_DIR.exists():
-        for db_path in CONVERSATIONS_DIR.glob("*.db"):
-            ws = extract_db_workspace(db_path)
-            if ws:
-                add_proj(ws, int(db_path.stat().st_mtime))
+    app = FastAPI(title="Antigravity Gemini MCP Gateway", version=SERVER_VERSION)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_methods=["GET", "POST", "HEAD", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Auth-Token", "Mcp-Session-Id", "Accept"],
+        expose_headers=["WWW-Authenticate", "Mcp-Session-Id"],
+    )
 
-    # 3. Direct subdirectories under workspace_roots (e.g. D:\YourWorkspace)
-    for root in roots:
-        rp = Path(root)
-        if rp.exists() and rp.is_dir():
+    @app.middleware("http")
+    async def _mcp_audit_logger(request: Request, call_next):
+        path = request.url.path
+        resp = await call_next(request)
+        if path.startswith("/mcp") or path.startswith("/.well-known") or path.startswith("/oauth"):
+            ua = (request.headers.get("user-agent") or "")[:80]
+            has_auth = "yes" if request.headers.get("authorization") else "no"
+            logger.info("%s %s -> %s | auth=%s | ua=%s", request.method, path, resp.status_code, has_auth, ua)
+        return resp
+
+    def _client_ip(request: Request) -> str:
+        cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+        if cf_ip:
+            return cf_ip
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        return request.client.host if request.client and request.client.host else "unknown"
+
+    def verify_token(
+        request: Request,
+        x_auth_token: Optional[str] = Header(default=None),
+        authorization: Optional[str] = Header(default=None),
+    ) -> None:
+        ip = _client_ip(request)
+        if rate_limiter.is_blocked(ip):
+            raise HTTPException(status_code=429, detail="认证失败次数过多，请稍后再试")
+
+        expected = str(load_config().get("auth_token") or "")
+        if not is_valid_configured_token(expected):
+            raise HTTPException(status_code=503, detail="网关未配置高强度 auth_token，已拒绝访问")
+
+        bearer = ""
+        if authorization and authorization.lower().startswith("bearer "):
+            bearer = authorization[7:].strip()
+        provided = x_auth_token or bearer
+
+        if not constant_time_equals(provided, expected):
+            rate_limiter.record_failure(ip)
+            raise HTTPException(status_code=401, detail="访问密码错误（仅支持请求头认证，不支持 URL 参数传密）")
+
+        rate_limiter.reset(ip)
+
+    def _sandbox_http(raw_path: str, must_exist: bool = True) -> Path:
+        try:
+            return resolve_sandboxed_path(
+                raw_path,
+                load_config(),
+                protected_dirs=protected_dirs,
+                must_exist=must_exist,
+            )
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except FileNotFoundError as fnf:
+            raise HTTPException(status_code=404, detail=str(fnf))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+    def _discover_projects() -> Dict[str, Any]:
+        cfg = load_config()
+        roots = [str(r) for r in (cfg.get("workspace_roots") or []) if r]
+        projects: List[Dict[str, Any]] = []
+        seen = set()
+
+        for root in roots:
+            rp = Path(root)
+            if not rp.exists() or not rp.is_dir():
+                continue
             try:
                 for child in rp.iterdir():
                     if child.is_dir() and not child.name.startswith("."):
-                        add_proj(str(child))
-            except Exception:
-                pass
-
-    projects.sort(key=lambda x: x["mtime"], reverse=True)
-    return {"projects": projects, "roots": roots}
-
-
-@app.post("/api/projects")
-def create_project(req: CreateProjectReq, _: None = Depends(verify_token)):
-    name = req.name.strip().replace("/", "_").replace("\\", "_")
-    if not name or name in (".", ".."):
-        raise HTTPException(status_code=400, detail="项目名称不合法")
-    cfg = load_config()
-    roots = cfg.get("workspace_roots", [])
-    root = req.root_path or (roots[0] if roots else r"D:\YourWorkspace")
-    target = Path(root) / name
-    target.mkdir(parents=True, exist_ok=True)
-    return {"ok": True, "name": name, "path": str(target.resolve())}
-
-
-@app.get("/api/conversations")
-def list_conversations(_: None = Depends(verify_token)):
-    live_data = call_ls_rpc("GetAllCascadeTrajectories", {})
-    live_map: Dict[str, Any] = live_data.get("trajectorySummaries", {})
-
-    items: Dict[str, Dict[str, Any]] = {}
-    for cid, info in live_map.items():
-        meta = info.get("trajectoryMetadata") or {}
-        workspaces = meta.get("workspaces") or []
-        ws_path = ""
-        ws_name = ""
-        if workspaces and isinstance(workspaces, list):
-            ws_uri = workspaces[0].get("workspaceFolderAbsoluteUri", "")
-            ws_path = uri_to_win_path(ws_uri)
-            if ws_path:
-                ws_name = os.path.basename(ws_path) or ws_path
-
-        items[cid] = {
-            "id": cid,
-            "title": info.get("summary") or "未命名会话",
-            "status": info.get("status", "CASCADE_RUN_STATUS_IDLE"),
-            "stepCount": info.get("stepCount", 0),
-            "lastModifiedTime": info.get("lastModifiedTime", ""),
-            "workspacePath": ws_path,
-            "workspaceName": ws_name,
-            "sortTs": 0.0,
-            "isLive": True,
-        }
-
-    # Merge historical conversations from conversations/*.db
-    if CONVERSATIONS_DIR.exists():
-        for db_path in CONVERSATIONS_DIR.glob("*.db"):
-            cid = db_path.stem
-            mtime = db_path.stat().st_mtime
-            if cid in items:
-                items[cid]["sortTs"] = mtime
+                        resolved = child.resolve()
+                        if any(resolved == d or d in resolved.parents for d in protected_dirs):
+                            continue
+                        low = str(resolved).lower()
+                        if low in seen:
+                            continue
+                        seen.add(low)
+                        projects.append({
+                            "name": resolved.name or str(resolved),
+                            "path": str(resolved),
+                            "mtime": int(resolved.stat().st_mtime),
+                        })
+            except OSError:
                 continue
-            tmeta = read_transcript_summary(cid)
-            ws_path = extract_db_workspace(db_path)
-            ws_name = os.path.basename(ws_path) if ws_path else ""
-            items[cid] = {
-                "id": cid,
-                "title": tmeta["title"] or f"历史会话 {cid[:8]}",
-                "status": "CASCADE_RUN_STATUS_IDLE",
-                "stepCount": tmeta["step_count"],
-                "lastModifiedTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mtime)),
-                "workspacePath": ws_path,
-                "workspaceName": ws_name,
-                "sortTs": mtime,
-                "isLive": False,
-            }
 
-    for cid, item in items.items():
-        if item["sortTs"] == 0.0:
-            tfile = BRAIN_DIR / cid / ".system_generated" / "logs" / "transcript.jsonl"
-            if tfile.exists():
-                item["sortTs"] = tfile.stat().st_mtime
-            else:
-                item["sortTs"] = time.time()
+        projects.sort(key=lambda x: x["mtime"], reverse=True)
+        return {"projects": projects, "roots": roots}
 
-    result = sorted(items.values(), key=lambda x: x["sortTs"], reverse=True)
-    return {"conversations": result[:80]}
+    def _create_project_impl(name: str, root_path: Optional[str] = None) -> Dict[str, Any]:
+        clean_name = (name or "").strip().replace("/", "_").replace("\\", "_")
+        if not clean_name or clean_name in (".", "..") or clean_name.startswith("."):
+            raise HTTPException(status_code=400, detail="项目名称不合法")
 
+        cfg = load_config()
+        roots = [str(r) for r in (cfg.get("workspace_roots") or []) if r]
+        chosen_root = (root_path or "").strip() or (roots[0] if roots else "")
+        if not chosen_root:
+            raise HTTPException(status_code=400, detail="未配置 workspace_roots")
 
-@app.post("/api/conversations")
-def create_conversation(req: CreateConversationReq, _: None = Depends(verify_token)):
-    prompt = req.prompt.strip()
-    if not prompt:
-        raise HTTPException(status_code=400, detail="指令内容不能为空")
+        resolved_root = _sandbox_http(chosen_root, must_exist=True)
+        if not resolved_root.is_dir():
+            raise HTTPException(status_code=400, detail="父目录不存在或不是文件夹")
 
-    target_project = (req.project_path or "").strip()
-    matched_hub = find_hub_for_project(target_project) if target_project else None
-    if target_project:
-        constraint = (
-            f"[系统工作区约束：所有文件读写、检索与终端命令必须在 {target_project} 下执行，"
-            f"禁止操作默认安装目录，无需单独回复确认，请直接执行以下任务] "
+        target = _sandbox_http(str(resolved_root / clean_name), must_exist=False)
+        target.mkdir(parents=True, exist_ok=True)
+        return {"ok": True, "name": clean_name, "path": str(target)}
+
+    def _list_files_impl(path: str) -> Dict[str, Any]:
+        resolved = _sandbox_http(path, must_exist=True)
+        if not resolved.is_dir():
+            raise HTTPException(status_code=404, detail="目录不存在")
+
+        cfg = load_config()
+        parent_str = ""
+        if resolved.parent != resolved:
+            try:
+                resolve_sandboxed_path(str(resolved.parent), cfg, protected_dirs=protected_dirs, must_exist=True)
+                parent_str = str(resolved.parent)
+            except Exception:
+                parent_str = ""
+
+        try:
+            children = sorted(resolved.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="无权访问该目录")
+
+        entries = []
+        for child in children:
+            if child.name.startswith(".") or child.name in ("$RECYCLE.BIN", "System Volume Information"):
+                continue
+            try:
+                c_res = child.resolve()
+                if any(c_res == d or d in c_res.parents for d in protected_dirs):
+                    continue
+                size = c_res.stat().st_size if c_res.is_file() else 0
+                entries.append({
+                    "name": child.name,
+                    "path": str(c_res),
+                    "isDir": c_res.is_dir(),
+                    "size": size,
+                })
+            except OSError:
+                continue
+        return {"path": str(resolved), "parent": parent_str, "entries": entries[:300]}
+
+    # ---------- REST API Routes (Android Companion Compatible) ----------
+
+    @app.get("/api/ping")
+    async def ping(_: None = Depends(verify_token)):
+        health = await session_mgr.check_health(detail=False)
+        return {
+            "ok": health["ok"],
+            "engine": "agy-cli-headless",
+            "version": health.get("agy_version") or "unknown",
+            "serverTime": int(time.time()),
+        }
+
+    @app.get("/api/models")
+    async def list_models(_: None = Depends(verify_token)):
+        models = await session_mgr.list_models()
+        return {"models": models}
+
+    @app.get("/api/projects")
+    def list_projects(_: None = Depends(verify_token)):
+        return _discover_projects()
+
+    @app.post("/api/projects")
+    def create_project(req: CreateProjectReq, _: None = Depends(verify_token)):
+        return _create_project_impl(req.name, req.root_path)
+
+    @app.get("/api/conversations")
+    async def list_conversations(_: None = Depends(verify_token)):
+        convs = await session_mgr.list_conversations(limit=80)
+        return {"conversations": convs}
+
+    @app.post("/api/conversations")
+    async def create_conversation(req: CreateConversationReq, _: None = Depends(verify_token)):
+        prompt = (req.prompt or "").strip()
+        if not prompt:
+            raise HTTPException(status_code=400, detail="指令内容不能为空")
+
+        target_project = (req.project_path or "").strip()
+        if target_project:
+            resolved_proj = _sandbox_http(target_project, must_exist=True)
+            if not resolved_proj.is_dir():
+                raise HTTPException(status_code=400, detail="目标项目路径不是有效目录")
+            target_project = str(resolved_proj)
+
+        try:
+            return await session_mgr.start_task(
+                prompt=prompt,
+                project_path=target_project or None,
+                title=req.title,
+                model=req.model,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
+
+    @app.get("/api/health")
+    async def get_server_health(detail: bool = False, _: None = Depends(verify_token)):
+        return await session_mgr.check_health(detail=detail)
+
+    @app.post("/api/conversations/{cid}/stop")
+    async def stop_conversation(cid: str, _: None = Depends(verify_token)):
+        return await session_mgr.stop_task(cid)
+
+    @app.get("/api/conversations/{cid}/messages")
+    def get_conversation_messages(cid: str, _: None = Depends(verify_token)):
+        return session_mgr.get_conversation_messages(cid)
+
+    @app.post("/api/conversations/{cid}/messages")
+    async def send_message(cid: str, req: SendMessageReq, _: None = Depends(verify_token)):
+        try:
+            return await session_mgr.send_followup(cid, content=req.content, model=req.model)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+        except RuntimeError as re_err:
+            raise HTTPException(status_code=409, detail=str(re_err))
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
+
+    @app.post("/api/upload")
+    async def upload_file(
+        file: UploadFile = File(...),
+        project_path: Optional[str] = Form(default=None),
+        target_dir: Optional[str] = Form(default=None),
+        _: None = Depends(verify_token),
+    ):
+        cfg = load_config()
+        roots = [str(r) for r in (cfg.get("workspace_roots") or []) if r]
+        max_bytes = int(cfg.get("max_upload_mb", 100)) * 1024 * 1024
+
+        if target_dir and target_dir.strip():
+            upload_dir = _sandbox_http(target_dir.strip(), must_exist=True)
+        else:
+            chosen_base = (project_path or "").strip() or (roots[0] if roots else "")
+            if not chosen_base:
+                raise HTTPException(status_code=400, detail="未配置 workspace_roots")
+            base_dir_res = _sandbox_http(chosen_base, must_exist=True)
+            upload_dir = _sandbox_http(str(base_dir_res / "_mobile_uploads"), must_exist=False)
+
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = os.path.basename(file.filename or f"upload_{int(time.time())}")
+        target = _sandbox_http(str(upload_dir / safe_name), must_exist=False)
+        if target.exists():
+            stem, suffix = os.path.splitext(safe_name)
+            target = _sandbox_http(str(upload_dir / f"{stem}_{int(time.time())}{suffix}"), must_exist=False)
+
+        data_written = 0
+        with open(target, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 256)
+                if not chunk:
+                    break
+                data_written += len(chunk)
+                if data_written > max_bytes:
+                    f.close()
+                    target.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail="上传文件超出大小限制")
+                f.write(chunk)
+
+        return {
+            "ok": True,
+            "filename": target.name,
+            "path": str(target),
+            "size": data_written,
+        }
+
+    @app.get("/api/drives")
+    def list_drives(_: None = Depends(verify_token)):
+        cfg = load_config()
+        shortcuts: List[Dict[str, str]] = []
+        for idx, r in enumerate(cfg.get("workspace_roots") or []):
+            p = Path(r)
+            if p.exists() and p.is_dir():
+                label = f"📁 Workspace #{idx + 1} ({p.name or str(p)})"
+                shortcuts.append({"name": label, "path": str(p.resolve())})
+        return {"shortcuts": shortcuts}
+
+    @app.get("/api/files")
+    def list_files(path: str = Query(...), _: None = Depends(verify_token)):
+        return _list_files_impl(path)
+
+    @app.get("/api/files/download")
+    def download_file(path: str = Query(...), _: None = Depends(verify_token)):
+        resolved = _sandbox_http(path, must_exist=True)
+        if not resolved.is_file():
+            raise HTTPException(status_code=404, detail="文件不存在")
+        return FileResponse(path=str(resolved), filename=resolved.name)
+
+    app.include_router(
+        create_mcp_router(
+            load_config_fn=load_config,
+            session_mgr=session_mgr,
+            list_projects_fn=_discover_projects,
+            create_project_fn=_create_project_impl,
+            list_files_fn=_list_files_impl,
+            protected_dirs=protected_dirs,
+            oauth_store_path=runtime_dir / "oauth_store.json",
+            rate_limiter=rate_limiter,
+            logger=logger,
         )
-        if not prompt.startswith("[系统工作区约束"):
-            prompt = constraint + prompt
-
-    # Windows cmd /c 传参遇到换行符会截断后续内容，统一折叠为单行空格
-    prompt = " ".join(prompt.splitlines()).strip()
-
-    args = ["new-conversation"]
-    if req.model:
-        args.append(f"--model={req.model}")
-    if req.title:
-        args.append(f"--title={req.title}")
-    args.append(prompt)
-
-    # If project_path is empty (standalone conversation), run in ANTIGRAVITY_HOME/scratch to keep outside workspace
-    cwd = target_project if target_project and os.path.isdir(target_project) else str(ANTIGRAVITY_HOME / "scratch")
-    os.makedirs(cwd, exist_ok=True)
-    res = run_agentapi(args, cwd=cwd, hub=matched_hub)
-    conv_id = res.get("response", {}).get("newConversation", {}).get("conversationId", "")
-    return {
-        "ok": True,
-        "conversationId": conv_id,
-        "routedHubPort": matched_hub.get("httpPort") if matched_hub else None,
-        "raw": res,
-    }
-
-
-@app.get("/api/health")
-def get_server_health(detail: bool = False, _: None = Depends(verify_token)):
-    hubs = get_all_active_hubs()
-    hub_list: List[Dict[str, Any]] = []
-    running_tasks: List[Dict[str, Any]] = []
-
-    for h in hubs:
-        workspaces_seen = set()
-        try:
-            live_data = call_ls_rpc_on_hub(h, "GetAllCascadeTrajectories", {})
-            for cid, info in live_data.get("trajectorySummaries", {}).items():
-                meta = info.get("trajectoryMetadata") or {}
-                for ws in (meta.get("workspaces") or []):
-                    wp = uri_to_win_path(ws.get("workspaceFolderAbsoluteUri", ""))
-                    if wp:
-                        workspaces_seen.add(wp)
-                st = str(info.get("status", ""))
-                if "RUNNING" in st.upper() or "ACTIVE" in st.upper():
-                    running_tasks.append({
-                        "conversation_id": cid,
-                        "title": info.get("summary") or "未命名会话",
-                        "status": st,
-                        "hub_port": h.get("httpPort"),
-                    })
-        except Exception:
-            pass
-
-        entry: Dict[str, Any] = {
-            "hub_file": h.get("_hubFile", ""),
-            "pid": h.get("pid"),
-            "http_port": h.get("httpPort"),
-            "ls_version": h.get("lsVersion", "unknown"),
-            "workspaces": sorted(workspaces_seen),
-        }
-        if detail:
-            entry["https_port"] = h.get("httpsPort")
-        hub_list.append(entry)
-
-    return {
-        "ok": len(hub_list) > 0,
-        "active_hub_count": len(hub_list),
-        "running_task_count": len(running_tasks),
-        "hubs": hub_list,
-        "running_tasks": running_tasks,
-    }
-
-
-@app.post("/api/conversations/{cid}/stop")
-def stop_conversation(cid: str, _: None = Depends(verify_token)):
-    cid = cid.strip()
-    if not cid:
-        raise HTTPException(status_code=400, detail="conversation_id 不能为空")
-
-    # 优先在包含该会话的 hub 上调用 CancelCascadeInvocation
-    hubs = get_all_active_hubs()
-    if not hubs:
-        raise HTTPException(status_code=503, detail="未检测到运行中的 Antigravity 服务")
-
-    target_hub = hubs[0]
-    for h in hubs:
-        try:
-            live_data = call_ls_rpc_on_hub(h, "GetAllCascadeTrajectories", {})
-            if cid in live_data.get("trajectorySummaries", {}):
-                target_hub = h
-                break
-        except Exception:
-            continue
-
-    call_ls_rpc_on_hub(target_hub, "CancelCascadeInvocation", {"cascadeId": cid})
-
-    # 确认最新状态
-    new_status = "UNKNOWN"
-    try:
-        live_data = call_ls_rpc_on_hub(target_hub, "GetAllCascadeTrajectories", {})
-        info = live_data.get("trajectorySummaries", {}).get(cid)
-        if info:
-            new_status = info.get("status", "UNKNOWN")
-    except Exception:
-        pass
-
-    return {
-        "ok": True,
-        "conversation_id": cid,
-        "status": new_status,
-        "hub_port": target_hub.get("httpPort"),
-    }
-
-
-@app.get("/api/conversations/{cid}/messages")
-def get_conversation_messages(cid: str, _: None = Depends(verify_token)):
-    status = "CASCADE_RUN_STATUS_IDLE"
-    title = ""
-    workspace = ""
-    try:
-        live_data = call_ls_rpc("GetAllCascadeTrajectories", {})
-        info = live_data.get("trajectorySummaries", {}).get(cid)
-        if info:
-            status = info.get("status", status)
-            title = info.get("summary", "")
-            workspaces = (info.get("trajectoryMetadata") or {}).get("workspaces") or []
-            if workspaces:
-                workspace = uri_to_win_path(workspaces[0].get("workspaceFolderAbsoluteUri", ""))
-    except Exception:
-        pass
-
-    tfile = BRAIN_DIR / cid / ".system_generated" / "logs" / "transcript.jsonl"
-    messages: List[Dict[str, Any]] = []
-    if tfile.exists():
-        with open(tfile, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    step = json.loads(line)
-                except Exception:
-                    continue
-                stype = step.get("type", "")
-                if stype == "USER_INPUT":
-                    txt = extract_user_prompt(step.get("content", ""))
-                    if txt:
-                        messages.append({
-                            "role": "user",
-                            "content": txt,
-                            "thinking": "",
-                            "tools": [],
-                            "status": step.get("status", "DONE"),
-                            "createdAt": step.get("createdAt") or step.get("created_at", ""),
-                        })
-                elif stype == "SYSTEM_MESSAGE":
-                    raw_sys = step.get("content", "")
-                    # 过滤 Antigravity 系统内部的后台任务/服务器通知，不当作用户消息展示
-                    if (
-                        "Task id \"" in raw_sys
-                        or "All your subagents and background tasks" in raw_sys
-                        or "sender=system " in raw_sys
-                        or "/task-" in raw_sys
-                    ):
-                        continue
-                    if "sender=" in raw_sys and "content=" in raw_sys:
-                        m = re.search(r"content=(.*)$", raw_sys, re.DOTALL)
-                        if m:
-                            msg_txt = m.group(1).replace("</SYSTEM_MESSAGE>", "").strip()
-                            if msg_txt:
-                                messages.append({
-                                    "role": "user",
-                                    "content": msg_txt,
-                                    "thinking": "",
-                                    "tools": [],
-                                    "status": step.get("status", "DONE"),
-                                    "createdAt": step.get("createdAt") or step.get("created_at", ""),
-                                })
-                elif stype == "PLANNER_RESPONSE":
-                    content = (step.get("content") or "").strip()
-                    thinking = (step.get("thinking") or "").strip()
-                    tool_calls = step.get("toolCalls") or step.get("tool_calls") or []
-                    tools = [tc.get("name", "") for tc in tool_calls if isinstance(tc, dict) and tc.get("name")]
-                    if content or tools or step.get("status") != "DONE":
-                        messages.append({
-                            "role": "assistant",
-                            "content": content,
-                            "thinking": thinking,
-                            "tools": tools,
-                            "status": step.get("status", "DONE"),
-                            "createdAt": step.get("createdAt") or step.get("created_at", ""),
-                        })
-
-    return {
-        "conversationId": cid,
-        "title": title,
-        "status": status,
-        "workspace": workspace,
-        "messages": messages,
-    }
-
-
-@app.post("/api/conversations/{cid}/messages")
-def send_message(cid: str, req: SendMessageReq, _: None = Depends(verify_token)):
-    content = req.content.strip()
-    if not content:
-        raise HTTPException(status_code=400, detail="消息不能为空")
-
-    payload: Dict[str, Any] = {
-        "cascadeId": cid,
-        "items": [{"text": content}],
-    }
-    if req.model:
-        payload["cascadeConfig"] = {
-            "plannerConfig": {
-                "requestedModel": {"model": req.model}
-            }
-        }
-    try:
-        call_ls_rpc("SendUserCascadeMessage", payload)
-        return {"ok": True, "method": "SendUserCascadeMessage"}
-    except HTTPException:
-        # Fallback to agentapi if native RPC rejects
-        res = run_agentapi(["send-message", cid, content])
-        return {"ok": True, "method": "agentapi", "raw": res}
-
-
-@app.post("/api/upload")
-async def upload_file(
-    file: UploadFile = File(...),
-    project_path: Optional[str] = Form(default=None),
-    target_dir: Optional[str] = Form(default=None),
-    _: None = Depends(verify_token),
-):
-    cfg = load_config()
-    roots = cfg.get("workspace_roots", [])
-    if target_dir and os.path.isdir(target_dir):
-        upload_dir = Path(target_dir)
-    else:
-        base = Path(project_path) if project_path and os.path.isdir(project_path) else Path(roots[0] if roots else r"D:\YourWorkspace")
-        upload_dir = base / "_mobile_uploads"
-    upload_dir.mkdir(parents=True, exist_ok=True)
-
-    safe_name = os.path.basename(file.filename or f"upload_{int(time.time())}")
-    target = upload_dir / safe_name
-    if target.exists():
-        stem, suffix = os.path.splitext(safe_name)
-        target = upload_dir / f"{stem}_{int(time.time())}{suffix}"
-
-    data_written = 0
-    with open(target, "wb") as f:
-        while True:
-            chunk = await file.read(1024 * 256)
-            if not chunk:
-                break
-            f.write(chunk)
-            data_written += len(chunk)
-
-    return {
-        "ok": True,
-        "filename": target.name,
-        "path": str(target.resolve()),
-        "size": data_written,
-    }
-
-
-@app.get("/api/drives")
-def list_drives(_: None = Depends(verify_token)):
-    shortcuts: List[Dict[str, str]] = []
-    user_home = Path(os.path.expanduser("~"))
-    for label, p in [
-        ("🖥 云电脑桌面", user_home / "Desktop"),
-        ("📥 下载目录", user_home / "Downloads"),
-        ("📄 文档目录", user_home / "Documents"),
-        ("📁 Workspace", Path(r"D:\YourWorkspace")),
-    ]:
-        if p.exists() and p.is_dir():
-            shortcuts.append({"name": label, "path": str(p.resolve())})
-
-    import string
-    for letter in string.ascii_uppercase:
-        drive = f"{letter}:\\"
-        if os.path.exists(drive):
-            shortcuts.append({"name": f"💾 本地磁盘 ({letter}:)", "path": drive})
-
-    return {"shortcuts": shortcuts}
-
-
-@app.get("/api/files")
-def list_files(path: str = Query(...), _: None = Depends(verify_token)):
-    p = Path(path)
-    if not p.exists() or not p.is_dir():
-        raise HTTPException(status_code=404, detail="目录不存在")
-    resolved = p.resolve()
-    parent_str = str(resolved.parent) if resolved.parent != resolved else ""
-    entries = []
-    try:
-        children = sorted(resolved.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
-    except PermissionError:
-        raise HTTPException(status_code=403, detail="无权访问该系统目录")
-    for child in children:
-        if child.name.startswith(".") or child.name in ("$RECYCLE.BIN", "System Volume Information"):
-            continue
-        try:
-            size = child.stat().st_size if child.is_file() else 0
-            entries.append({
-                "name": child.name,
-                "path": str(child.resolve()),
-                "isDir": child.is_dir(),
-                "size": size,
-            })
-        except Exception:
-            continue
-    return {"path": str(resolved), "parent": parent_str, "entries": entries[:300]}
-
-
-@app.get("/api/files/download")
-def download_file(path: str = Query(...), _: None = Depends(verify_token)):
-    p = Path(path)
-    if not p.exists() or not p.is_file():
-        raise HTTPException(status_code=404, detail="文件不存在")
-    return FileResponse(path=str(p), filename=p.name)
-
-
-@app.get("/gso")
-def gso_root_redirect():
-    return RedirectResponse(url="/gso/")
-
-
-@app.api_route("/gso/{subpath:path}", methods=["GET", "POST"])
-async def gso_proxy(subpath: str, request: Request):
-    target_path = subpath if subpath else "mobile"
-    url = f"http://127.0.0.1:8788/{target_path}"
-    if request.url.query:
-        url += f"?{request.url.query}"
-    body = await request.body()
-    headers = {"Content-Type": request.headers.get("content-type", "application/json")}
-    req = urllib.request.Request(url, data=(body if body else None), method=request.method, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=65) as resp:
-            return Response(content=resp.read(), status_code=resp.status, media_type=resp.headers.get_content_type())
-    except urllib.error.HTTPError as e:
-        return Response(content=e.read(), status_code=e.code)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"GSO 服务未启动或异常: {e}")
-
-
-from mcp_bridge import create_mcp_router
-
-app.include_router(
-    create_mcp_router(
-        load_config_fn=load_config,
-        list_projects_fn=list_projects,
-        list_conversations_fn=list_conversations,
-        create_conversation_fn=create_conversation,
-        get_messages_fn=get_conversation_messages,
-        send_message_fn=send_message,
-        list_files_fn=list_files,
-        health_fn=get_server_health,
-        stop_task_fn=stop_conversation,
-        create_conv_req_cls=CreateConversationReq,
-        send_msg_req_cls=SendMessageReq,
     )
-)
+
+    return app
+
+
+app = create_gateway_app()
 
 
 if __name__ == "__main__":
     import sys
+
     try:
         with open(BASE_DIR / "gateway.pid", "w", encoding="utf-8") as pf:
             pf.write(str(os.getpid()))
-    except Exception:
+    except OSError:
         pass
     if sys.stdout is None or sys.stderr is None:
-        log_path = BASE_DIR / "gateway.log"
-        log_f = open(log_path, "a", encoding="utf-8", buffering=1)
+        log_f = open(BASE_DIR / "gateway.log", "a", encoding="utf-8", buffering=1)
         if sys.stdout is None:
             sys.stdout = log_f
         if sys.stderr is None:
             sys.stderr = log_f
-    cfg = load_config()
+
+    cfg_main: Dict[str, Any] = {}
+    if DEFAULT_CONFIG_PATH.exists():
+        with open(DEFAULT_CONFIG_PATH, "r", encoding="utf-8") as cf:
+            cfg_main = json.load(cf)
+
     uvicorn.run(
         app,
-        host=cfg.get("host", "0.0.0.0"),
-        port=int(cfg.get("port", 18900)),
+        host=str(cfg_main.get("host", "127.0.0.1")),
+        port=int(cfg_main.get("port", 18900)),
         log_config=None,
     )

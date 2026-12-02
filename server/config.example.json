@@ -1,9 +1,16 @@
 {
-  "host": "0.0.0.0",
+  "host": "127.0.0.1",
   "port": 18900,
-  "auth_token": "CHANGE_ME_STRONG_PASSWORD",
+  "auth_token": "REPLACE_WITH_LONG_RANDOM_SECRET_AT_LEAST_16_CHARS",
   "workspace_roots": [
-    "D:\\YourWorkspace"
+    "D:\\AI"
   ],
-  "default_model": "MODEL_PLACEHOLDER_M526"
+  "restrict_to_workspace_roots": true,
+  "agent_mode": "auto",
+  "sandbox": true,
+  "model_tiers": {
+    "default": "",
+    "fast": "gemini-4-hydrogen-medium",
+    "strong": "gemini-4-carbon-high"
+  }
 }
