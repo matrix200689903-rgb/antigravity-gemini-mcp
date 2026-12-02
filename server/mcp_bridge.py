@@ -454,7 +454,7 @@ def create_mcp_router(
         scope = str(form.get("scope", "mcp:tools"))
         code_challenge = str(form.get("code_challenge", ""))
         code_challenge_method = str(form.get("code_challenge_method", "S256"))
-        password = str(form.get("password", ""))
+        password = str(form.get("password", "")).strip()
 
         cfg = load_config_fn()
         expected = str(cfg.get("auth_token") or "")
