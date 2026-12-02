@@ -2,10 +2,17 @@
 server/config.json
 server/oauth_store.json
 server/cloudflared_state.json
+server/scratch/
 server/*.log
+server/*.log.*
 server/*.pid
 server/__pycache__/
-*.pyc
+__pycache__/
+*.py[cod]
+
+# Virtualenv & Test Cache
+.venv/
+.pytest_cache/
 
 # Android Build & Local IDE
 android/.gradle/
