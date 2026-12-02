@@ -10,11 +10,26 @@ import ctypes
 import ctypes.wintypes as wintypes
 import json
 import os
+import shutil
 import subprocess
 import time
 import urllib.request
 
-CF_EXE = os.environ.get("CLOUDFLARED_EXE", "cloudflared")  # Or absolute path to cloudflared.exe
+
+def _resolve_cf_exe() -> str:
+    env_val = os.environ.get("CLOUDFLARED_EXE", "").strip()
+    if env_val:
+        return env_val
+    which_hit = shutil.which("cloudflared") or shutil.which("cloudflared.exe")
+    if which_hit:
+        return which_hit
+    local_bin = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser(r"~\AppData\Local")), "cloudflared", "cloudflared.exe")
+    if os.path.exists(local_bin):
+        return local_bin
+    return "cloudflared"
+
+
+CF_EXE = _resolve_cf_exe()
 TUNNEL_NAME = os.environ.get("CLOUDFLARED_TUNNEL", "agy-remote")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(BASE_DIR, "cloudflared_state.json")
