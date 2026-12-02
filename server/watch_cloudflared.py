@@ -203,7 +203,6 @@ def main():
     launch_tunnel(next_slot)
     state["slot"] = next_slot
     state["last_start"] = time.time()
-    state["fail_streak"] = 0
     save_state(state)
 
 
