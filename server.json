@@ -1,13 +1,13 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.zz327455573/antigravity-gemini-mcp",
+  "name": "io.github.matrix200689903-rgb/antigravity-gemini-mcp",
   "title": "Antigravity Gemini MCP",
-  "description": "Drive Google Antigravity from the Gemini app: remote MCP with OAuth 2.1 + PKCE, 25s anti-timeout receipts, 180s auto-resume & self-healing 20-edge-IP HTTP/2 tunnel.",
+  "description": "Drive official Google Antigravity CLI (agy) from the Gemini app via hardened Remote MCP (OAuth 2.1 + PKCE, 13 tools, 25s anti-timeout receipts, 180s dedup & 20-edge-IP tunnel).",
   "repository": {
-    "url": "https://github.com/zz327455573/antigravity-gemini-mcp",
+    "url": "https://github.com/matrix200689903-rgb/antigravity-gemini-mcp",
     "source": "github"
   },
-  "version": "1.2.0",
+  "version": "2.0.0",
   "remotes": [
     {
       "type": "streamable-http",
