@@ -4,7 +4,7 @@
 
 [![Version](https://img.shields.io/badge/version-v2.0.0-10b981)](#whats-new-in-v200)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1)](#13-mcp-tools)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1)](#17-mcp-tools-including-dual-engine-relay)
 [![OAuth](https://img.shields.io/badge/OAuth-2.1%20%2B%20PKCE-blue)](#security--compliance)
 [![Compliance](https://img.shields.io/badge/Antigravity%20ToS-Section%206%20Compliant-2563eb)](#whats-new-in-v200)
 
@@ -29,23 +29,27 @@
 
 ---
 
-## 13 MCP Tools
+## 17 MCP Tools (Including Dual-Engine Relay)
 
-| Tool | Read-Only | Purpose |
-|---|---|---|
-| `list_projects` | ✅ | Discover project directories under `workspace_roots` |
-| `create_project` | ❌ | Create a new project folder inside `workspace_roots` |
-| `list_models` | ✅ | List available `agy` models and `default`/`fast`/`strong` tier mappings |
-| `list_conversations` | ✅ | List active and saved `agy` conversations |
-| `create_and_send_task` | ❌ | Start a headless `agy` session & stream progress (25s receipt + 180s dedup) |
-| `send_message` | ❌ | Send a follow-up prompt via `agy --conversation <id>` (25s receipt + 180s dedup) |
-| `get_task_result` | ✅ | Poll live status, recent tools, token usage & chunked output |
-| `stop_task` | ❌ | Terminate a running `agy` task process cleanly |
-| `list_files` | ✅ | List files and subdirectories inside `workspace_roots` |
-| `read_file_snippet` | ✅ | Read up to 200 lines of a text file inside `workspace_roots` |
-| `search_in_files` | ✅ | Fast case-insensitive text search inside `workspace_roots` |
-| `git_status_diff` | ✅ | Inspect `git status` and bounded `git diff` in <100ms |
-| `check_server_health` | ✅ | Verify `agy` CLI version, sandbox config & running task count |
+| Tool | Read-Only | Uses `agy` Quota | Purpose |
+|---|---|---|---|
+| `list_projects` | ✅ | No | Discover project directories under `workspace_roots` |
+| `create_project` | ❌ | No | Create a new project folder inside `workspace_roots` |
+| `list_models` | ✅ | No | List available `agy` models and `default`/`fast`/`strong` tier mappings |
+| `list_conversations` | ✅ | No | List active and saved `agy` conversations |
+| `create_and_send_task` | ❌ | **Yes** | Start a headless `agy` session & stream progress (auto-attaches `HANDOFF.md` context if present) |
+| `send_message` | ❌ | **Yes** | Send a follow-up prompt via `agy --conversation <id>` (25s receipt + 180s dedup) |
+| `get_task_result` | ✅ | No | Poll live status, recent tools, token usage & chunked output |
+| `stop_task` | ❌ | No | Terminate a running `agy` task process cleanly |
+| `list_files` | ✅ | No | List files and subdirectories inside `workspace_roots` |
+| `read_file_snippet` | ✅ | No | Read up to 200 lines of a text file inside `workspace_roots` |
+| `search_in_files` | ✅ | No | Fast case-insensitive text search inside `workspace_roots` |
+| `git_status_diff` | ✅ | No | Inspect `git status` and bounded `git diff` in <100ms |
+| `check_server_health` | ✅ | No | Verify `agy` CLI version, sandbox config & running task count |
+| **`sync_handoff_state`** | ❌ | **No (Relay)** | Read or update shared `HANDOFF.md` relay sheet + live git status & recent commits |
+| **`write_workspace_file`** | ❌ | **No (Direct)** | Create/overwrite/append UTF-8 files inside `workspace_roots` directly from Gemini (blocks `.git`) |
+| **`edit_workspace_file`** | ❌ | **No (Direct)** | Surgical search-and-replace edit preserving CRLF/LF line endings with unified diff preview |
+| **`run_workspace_test`** | ❌ | **No (Direct)** | Run allowlisted test/lint runners (`pytest`, `unittest`, `ruff`, `mypy`, `go_test`, `cargo_test`, `npm_test`) |
 
 ---
 

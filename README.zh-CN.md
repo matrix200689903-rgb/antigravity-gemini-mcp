@@ -4,7 +4,7 @@
 
 [![Version](https://img.shields.io/badge/version-v2.0.0-10b981)](#v200-核心升级100-官方合规无头引擎--全栈安全加固)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1)](#13-个-mcp-工具)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1)](#17-个-mcp-工具含双引擎无缝接力)
 [![OAuth](https://img.shields.io/badge/OAuth-2.1%20%2B%20PKCE-blue)](#安全与鉴权机制)
 [![Compliance](https://img.shields.io/badge/Antigravity%20ToS-Section%206%20Compliant-2563eb)](#v200-核心升级100-官方合规无头引擎--全栈安全加固)
 
@@ -32,23 +32,38 @@
 
 ---
 
-## 13 个 MCP 工具
+## 17 个 MCP 工具（含双引擎无缝接力）
 
-| 工具名称 | 只读 | 功能说明 | 核心参数 |
-|---|---|---|---|
-| `list_projects` | ✅ | 列出 `workspace_roots` 下的工作区项目 | `keyword`（可选） |
-| `create_project` | ❌ | 在受控 `workspace_roots` 内新建项目目录 | `name`, `root_path`（可选） |
-| `list_models` | ✅ | 列出本机 `agy` 可用模型及 `default`/`fast`/`strong` 档位映射 | — |
-| `list_conversations` | ✅ | 列出活跃及历史 `agy` 会话 | `limit`（默认 20，最大 80） |
-| `create_and_send_task` | ❌ | 新建无头 `agy` 会话并派发多行任务（25s 回执 + 180s 防重） | `prompt`, `project_path`, `title`, `model`, `wait_seconds` (`0–25`) |
-| `send_message` | ❌ | 对已有会话继续追问（`agy --conversation <id>`，含防重） | `conversation_id`, `content`, `model`, `wait_seconds` (`0–25`) |
-| `get_task_result` | ✅ | 查询实时流式进度、工具调用轨迹与分段输出 | `conversation_id`, `offset`, `max_chars`, `wait_seconds` (`0–25`) |
-| `stop_task` | ❌ | 安全终止正在运行的 `agy` 任务进程 | `conversation_id` |
-| `list_files` | ✅ | 浏览沙箱工作区内的目录结构 | `path` |
-| `read_file_snippet` | ✅ | 读取工作区内文件代码片段（单次最多 200 行） | `path`, `start_line`, `end_line` |
-| `search_in_files` | ✅ | 在工作区内快速不区分大小写搜索代码文本 | `path`, `query`, `file_ext`, `max_results` |
-| `git_status_diff` | ✅ | 秒级查看工作区仓库 `git status` 与 `git diff` | `path`, `staged`, `max_chars` |
-| `check_server_health` | ✅ | 检查本机 `agy` CLI 版本、沙箱状态与运行中任务数 | `detail` |
+| 工具名称 | 只读 | 消耗 `agy` 额度 | 功能说明 | 核心参数 |
+|---|---|---|---|---|
+| `list_projects` | ✅ | 否 | 列出 `workspace_roots` 下的工作区项目 | `keyword`（可选） |
+| `create_project` | ❌ | 否 | 在受控 `workspace_roots` 内新建项目目录 | `name`, `root_path`（可选） |
+| `list_models` | ✅ | 否 | 列出本机 `agy` 可用模型及 `default`/`fast`/`strong` 档位映射 | — |
+| `list_conversations` | ✅ | 否 | 列出活跃及历史 `agy` 会话 | `limit`（默认 20，最大 80） |
+| `create_and_send_task` | ❌ | **是** | 新建无头 `agy` 会话并派发多行任务（若存在 `HANDOFF.md` 自动注入交接上下文） | `prompt`, `project_path`, `title`, `model`, `wait_seconds` |
+| `send_message` | ❌ | **是** | 对已有会话继续追问（`agy --conversation <id>`，含防重） | `conversation_id`, `content`, `model`, `wait_seconds` |
+| `get_task_result` | ✅ | 否 | 查询实时流式进度、工具调用轨迹与分段输出 | `conversation_id`, `offset`, `max_chars`, `wait_seconds` |
+| `stop_task` | ❌ | 否 | 安全终止正在运行的 `agy` 任务进程 | `conversation_id` |
+| `list_files` | ✅ | 否 | 浏览沙箱工作区内的目录结构 | `path` |
+| `read_file_snippet` | ✅ | 否 | 读取工作区内文件代码片段（单次最多 200 行） | `path`, `start_line`, `end_line` |
+| `search_in_files` | ✅ | 否 | 在工作区内快速不区分大小写搜索代码文本 | `path`, `query`, `file_ext`, `max_results` |
+| `git_status_diff` | ✅ | 否 | 秒级查看工作区仓库 `git status` 与 `git diff` | `path`, `staged`, `max_chars` |
+| `check_server_health` | ✅ | 否 | 检查本机 `agy` CLI 版本、沙箱状态与运行中任务数 | `detail` |
+| **`sync_handoff_state`** | ❌ | **否（接力核心）** | 读取或更新项目根目录下的共享交接单 `HANDOFF.md`（自动附带实时 `git status` 与最近 5 条提交） | `path`, `action` (`read`/`update`), `goal`, `completed_items`, `next_steps` |
+| **`write_workspace_file`** | ❌ | **否（直接接手）** | 不调用 `agy`，直接由 Gemini 在沙箱工作区内新建/覆盖/追加文件（禁止写 `.git`） | `path`, `content`, `mode` (`overwrite`/`create_only`/`append`) |
+| **`edit_workspace_file`** | ❌ | **否（直接接手）** | 不调用 `agy`，直接对现有源码做精确块替换（自动无损保留 Windows CRLF 行尾并返回 diff 预览） | `path`, `old_text`, `new_text`, `replace_all` |
+| **`run_workspace_test`** | ❌ | **否（直接验证）** | 不调用 `agy`，直接执行白名单验证器（`pytest`/`unittest`/`ruff`/`mypy`/`go_test`/`cargo_test`/`npm_test`） | `path`, `runner`, `target`, `keyword`, `timeout_seconds` |
+
+---
+
+## Gemini Task 模式 ↔ `agy` 双引擎接力用法
+
+本地项目目录（如 `D:\AI\你的项目`）天然就是云端 Gemini 与本机 `agy` 的**零延迟共享目录**：
+
+1. **手机端编排派单给 `agy`（正向派活 / 定时排程）**：
+   > *“在 `D:\AI\你的项目` 用 `sync_handoff_state` 写好重构目标和步骤，然后调用 `create_and_send_task` 派给 `agy` 执行，完成后把测试结果汇总发我。”*
+2. **当 `agy` 额度耗尽时，让手机 Gemini Task 模式原地接棒收尾（零 `agy` 额度消耗）**：
+   > *“本机 `agy` 没额度了，请调用 `sync_handoff_state` 和 `git_status_diff` 查看 `D:\AI\你的项目` 当前进度，直接用 `read_file_snippet`、`edit_workspace_file` 和 `run_workspace_test` 把剩下的任务改完跑通测试，最后更新 `HANDOFF.md`。”*
 
 ---
 
