@@ -1292,7 +1292,7 @@ def create_mcp_router(
                 "result": {
                     "protocolVersion": client_proto,
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "antigravity-gemini-mcp", "version": SERVER_VERSION},
+                    "serverInfo": {"name": "agy-mcp", "title": "agy mcp", "version": SERVER_VERSION},
                     "instructions": (
                         "Antigravity Remote MCP Server (Official `agy` Headless CLI + Gemini Direct Relay Toolkit). "
                         "1) To delegate tasks to `agy`: optionally record goals/steps via `sync_handoff_state(action='update')`, "
