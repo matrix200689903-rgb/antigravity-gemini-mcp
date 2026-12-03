@@ -165,7 +165,7 @@ def write_workspace_file_sync(
         raise ValueError(f"Content exceeds {MAX_WRITE_BYTES} bytes limit")
 
     protected_list = list(protected_dirs)
-    resolved = resolve_sandboxed_path(raw_path, cfg, protected_dirs=protected_list, must_exist=False)
+    resolved = resolve_sandboxed_path(raw_path, cfg, protected_dirs=protected_list, must_exist=False, for_write=True)
     _ensure_not_git_internal(resolved)
 
     if resolved.exists() and resolved.is_dir():
@@ -175,7 +175,7 @@ def write_workspace_file_sync(
         raise FileExistsError(f"File already exists (mode=create_only): {raw_path}")
 
     # Re-verify resolved parent directory inside sandbox before creating subdirectories
-    resolve_sandboxed_path(str(resolved.parent), cfg, protected_dirs=protected_list, must_exist=False)
+    resolve_sandboxed_path(str(resolved.parent), cfg, protected_dirs=protected_list, must_exist=False, for_write=True)
 
     if clean_mode == "append":
         resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -206,7 +206,7 @@ def edit_workspace_file_sync(
         raise ValueError("old_text must be non-empty")
 
     protected_list = list(protected_dirs)
-    resolved = resolve_sandboxed_path(raw_path, cfg, protected_dirs=protected_list, must_exist=True)
+    resolved = resolve_sandboxed_path(raw_path, cfg, protected_dirs=protected_list, must_exist=True, for_write=True)
     _ensure_not_git_internal(resolved)
     if not resolved.is_file():
         raise ValueError(f"Target is not a regular file: {raw_path}")

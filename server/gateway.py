@@ -146,13 +146,14 @@ def create_gateway_app(
 
         rate_limiter.reset(ip)
 
-    def _sandbox_http(raw_path: str, must_exist: bool = True) -> Path:
+    def _sandbox_http(raw_path: str, must_exist: bool = True, for_write: bool = False) -> Path:
         try:
             return resolve_sandboxed_path(
                 raw_path,
                 load_config(),
                 protected_dirs=protected_dirs,
                 must_exist=must_exist,
+                for_write=for_write,
             )
         except PermissionError as pe:
             raise HTTPException(status_code=403, detail=str(pe))
@@ -203,11 +204,11 @@ def create_gateway_app(
         if not chosen_root:
             raise HTTPException(status_code=400, detail="未配置 workspace_roots")
 
-        resolved_root = _sandbox_http(chosen_root, must_exist=True)
+        resolved_root = _sandbox_http(chosen_root, must_exist=True, for_write=True)
         if not resolved_root.is_dir():
             raise HTTPException(status_code=400, detail="父目录不存在或不是文件夹")
 
-        target = _sandbox_http(str(resolved_root / clean_name), must_exist=False)
+        target = _sandbox_http(str(resolved_root / clean_name), must_exist=False, for_write=True)
         target.mkdir(parents=True, exist_ok=True)
         return {"ok": True, "name": clean_name, "path": str(target)}
 
@@ -236,7 +237,10 @@ def create_gateway_app(
                 continue
             try:
                 c_res = child.resolve()
-                if any(c_res == d or d in c_res.parents for d in protected_dirs):
+                # Hide secret/runtime state files from directory listings
+                try:
+                    resolve_sandboxed_path(str(c_res), cfg, protected_dirs=protected_dirs, must_exist=True, for_write=False)
+                except PermissionError:
                     continue
                 size = c_res.stat().st_size if c_res.is_file() else 0
                 entries.append({
@@ -337,20 +341,20 @@ def create_gateway_app(
         max_bytes = int(cfg.get("max_upload_mb", 100)) * 1024 * 1024
 
         if target_dir and target_dir.strip():
-            upload_dir = _sandbox_http(target_dir.strip(), must_exist=True)
+            upload_dir = _sandbox_http(target_dir.strip(), must_exist=True, for_write=True)
         else:
             chosen_base = (project_path or "").strip() or (roots[0] if roots else "")
             if not chosen_base:
                 raise HTTPException(status_code=400, detail="未配置 workspace_roots")
-            base_dir_res = _sandbox_http(chosen_base, must_exist=True)
-            upload_dir = _sandbox_http(str(base_dir_res / "_mobile_uploads"), must_exist=False)
+            base_dir_res = _sandbox_http(chosen_base, must_exist=True, for_write=True)
+            upload_dir = _sandbox_http(str(base_dir_res / "_mobile_uploads"), must_exist=False, for_write=True)
 
         upload_dir.mkdir(parents=True, exist_ok=True)
         safe_name = os.path.basename(file.filename or f"upload_{int(time.time())}")
-        target = _sandbox_http(str(upload_dir / safe_name), must_exist=False)
+        target = _sandbox_http(str(upload_dir / safe_name), must_exist=False, for_write=True)
         if target.exists():
             stem, suffix = os.path.splitext(safe_name)
-            target = _sandbox_http(str(upload_dir / f"{stem}_{int(time.time())}{suffix}"), must_exist=False)
+            target = _sandbox_http(str(upload_dir / f"{stem}_{int(time.time())}{suffix}"), must_exist=False, for_write=True)
 
         data_written = 0
         with open(target, "wb") as f:

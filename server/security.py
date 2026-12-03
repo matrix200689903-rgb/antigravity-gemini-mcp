@@ -104,16 +104,37 @@ def get_sensitive_denied_paths(extra_dirs: Iterable[Path] = ()) -> List[Path]:
     return resolved
 
 
+SENSITIVE_FILENAMES = {
+    "config.json",
+    "oauth_store.json",
+    "cloudflared_state.json",
+}
+SENSITIVE_SUFFIXES = (".log", ".pid", ".key", ".pem", ".env")
+
+
+def _is_sensitive_runtime_artifact(resolved: Path) -> bool:
+    name_low = resolved.name.lower()
+    if name_low in SENSITIVE_FILENAMES or name_low.startswith(".env"):
+        return True
+    if any(name_low.endswith(suf) or ".log." in name_low for suf in SENSITIVE_SUFFIXES):
+        return True
+    if any(part.lower() == "scratch" for part in resolved.parts):
+        return True
+    return False
+
+
 def resolve_sandboxed_path(
     raw_path: str,
     cfg: Dict[str, Any],
     protected_dirs: Iterable[Path] = (),
     must_exist: bool = True,
+    for_write: bool = False,
 ) -> Path:
     """
     Resolves `raw_path` (including symlinks) and verifies:
-    1. It never points inside gateway state/config directories or sensitive credential dirs.
-    2. When `restrict_to_workspace_roots` is True (default), it lies inside `workspace_roots`.
+    1. Never accesses sensitive user credential directories (`~/.ssh`, `~/.cloudflared`, etc.) or gateway secrets/logs.
+    2. Never allows writing inside gateway `protected_dirs` (`server/`), while permitting read-only inspection of non-secret source files if inside `workspace_roots`.
+    3. When `restrict_to_workspace_roots` is True (default), requires path inside `workspace_roots`.
     """
     cleaned = (raw_path or "").strip()
     if not cleaned:
@@ -124,9 +145,23 @@ def resolve_sandboxed_path(
     except OSError as exc:
         raise ValueError(f"Invalid path: {cleaned}") from exc
 
-    for denied in get_sensitive_denied_paths(protected_dirs):
+    # Always block user OS credential directories
+    for denied in get_sensitive_denied_paths(()):
         if resolved == denied or _is_relative_to(resolved, denied):
-            raise PermissionError(f"Access denied to protected path: {cleaned}")
+            raise PermissionError(f"Access denied to protected credential path: {cleaned}")
+
+    # Always block secret/state/log files anywhere, and block ALL writes inside gateway protected_dirs
+    if _is_sensitive_runtime_artifact(resolved):
+        raise PermissionError(f"Access denied to sensitive configuration/state file: {cleaned}")
+
+    for pdir in protected_dirs:
+        try:
+            pres = pdir.resolve()
+        except OSError:
+            continue
+        if resolved == pres or _is_relative_to(resolved, pres):
+            if for_write:
+                raise PermissionError(f"Write access denied inside live gateway directory: {cleaned}")
 
     restrict = bool(cfg.get("restrict_to_workspace_roots", True))
     if restrict:

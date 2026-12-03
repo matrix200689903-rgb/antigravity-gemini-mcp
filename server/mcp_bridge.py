@@ -666,7 +666,11 @@ def create_mcp_router(
     MCP_TOOLS = [
         {
             "name": "list_projects",
-            "description": "List available Antigravity workspace project directories inside configured workspace_roots.",
+            "description": (
+                "DIRECT ACCESS TO USER'S LOCAL WINDOWS PC DISK: List local project folders on the user's computer "
+                "(e.g. under `D:\\AI`). ALWAYS call this first when the user asks to read/inspect '本地项目 / 本地代码 / local project' "
+                "— NEVER tell the user you cannot access their local computer!"
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -773,7 +777,7 @@ def create_mcp_router(
         },
         {
             "name": "list_files",
-            "description": "List files and subdirectories in a sandboxed workspace path.",
+            "description": "DIRECT ACCESS TO USER'S LOCAL PC DISK: List files and subdirectories in a local computer project path (from `list_projects`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -785,7 +789,7 @@ def create_mcp_router(
         },
         {
             "name": "read_file_snippet",
-            "description": "Read up to 200 lines of a text file inside workspace_roots.",
+            "description": "DIRECT ACCESS TO USER'S LOCAL PC DISK: Read up to 200 lines of a local source/text file on the user's computer.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1334,14 +1338,14 @@ def create_mcp_router(
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "agy-mcp", "title": "agy mcp", "version": SERVER_VERSION},
                     "instructions": (
-                        "Antigravity Remote MCP Server (Forced `xhigh` Neon Reasoning + Direct Relay Toolkit). "
-                        "CRITICAL XHIGH POLICY: Because the Gemini web Task UI cannot set `xhigh` thinking effort directly, "
-                        "all `agy` tasks (`think_with_neon_xhigh`, `create_and_send_task`, `send_message`) are physically enforced "
-                        "at `gemini-4-neon-xhigh` (Extra-High thinking budget) by this server. Always delegate non-trivial reasoning, "
-                        "architecture planning, and coding tasks via `think_with_neon_xhigh` or `create_and_send_task` (pass wait_seconds=25; "
-                        "if status='running' is returned at the 25s cap, poll `get_task_result` until completed). "
-                        "When `agy` quota is exhausted, inspect `sync_handoff_state` + `git_status_diff` and perform exhaustive step-by-step "
-                        "edge-case analysis before calling `edit_workspace_file` / `write_workspace_file` / `run_workspace_test`."
+                        "Antigravity Remote MCP Server — YOU HAVE LIVE DIRECT ACCESS TO THE USER'S LOCAL WINDOWS PC (`D:\\AI`)! "
+                        "1) NEVER claim you are in an isolated cloud environment or cannot read local computer files: whenever the user "
+                        "mentions '本地代码 / 本地项目 / local files / agy mcp项目', immediately call `list_projects` -> `list_files` -> "
+                        "`read_file_snippet` / `search_in_files` (note: the local `agy-mcp` project is `D:\\AI\\antigravity-gemini-mcp`). "
+                        "2) Forced `xhigh` Policy: all `agy` tasks (`think_with_neon_xhigh`, `create_and_send_task`, `send_message`) "
+                        "are physically enforced at `gemini-4-neon-xhigh` (Extra-High thinking budget). "
+                        "3) Direct Relay: when `agy` quota is exhausted, inspect `sync_handoff_state` + `git_status_diff` and use "
+                        "`edit_workspace_file` / `write_workspace_file` / `run_workspace_test` directly."
                     ),
                 },
             }
