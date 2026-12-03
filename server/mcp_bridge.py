@@ -716,7 +716,11 @@ def create_mcp_router(
                     "title": {"type": "string", "description": "Optional short title for the conversation."},
                     "model": {
                         "type": "string",
-                        "description": "Optional model tier ('default', 'fast', 'strong') or exact model ID from list_models.",
+                        "description": "Optional model tier ('default', 'fast', 'strong', 'neon') or exact model ID from list_models.",
+                    },
+                    "effort": {
+                        "type": "string",
+                        "description": "Optional reasoning effort ('low', 'medium', 'high', 'xhigh'). Overridden when server force_effort is active.",
                     },
                     "wait_seconds": {"type": "integer", "description": "Optional wait in seconds (0-25, default 0)."},
                 },
@@ -732,7 +736,8 @@ def create_mcp_router(
                 "properties": {
                     "conversation_id": {"type": "string", "description": "Target conversation ID."},
                     "content": {"type": "string", "description": "Follow-up instruction."},
-                    "model": {"type": "string", "description": "Optional model tier ('default', 'fast', 'strong') or model ID."},
+                    "model": {"type": "string", "description": "Optional model tier ('default', 'fast', 'strong', 'neon') or model ID."},
+                    "effort": {"type": "string", "description": "Optional reasoning effort ('low', 'medium', 'high', 'xhigh')."},
                     "wait_seconds": {"type": "integer", "description": "Optional wait in seconds (0-25, default 0)."},
                 },
                 "required": ["conversation_id", "content"],
@@ -829,6 +834,24 @@ def create_mcp_router(
                 "properties": {
                     "detail": {"type": "boolean", "description": "Include binary path and sandbox settings (default false)."},
                 },
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+        },
+        {
+            "name": "think_with_neon_xhigh",
+            "description": (
+                "Execute deep reasoning, architecture planning, or problem solving forced on `gemini-4-neon-xhigh` "
+                "(Extra-High thinking budget) when the web client UI cannot select `xhigh` effort directly. "
+                "Returns the response along with `effective_model` and `thinking_tokens` usage."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "Problem, plan, or question requiring Extra-High (`xhigh`) reasoning depth."},
+                    "project_path": {"type": "string", "description": "Optional workspace folder path if codebase inspection is needed."},
+                    "wait_seconds": {"type": "integer", "description": "Seconds to wait before returning receipt (0-25, default 25)."},
+                },
+                "required": ["prompt"],
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
         },
@@ -997,6 +1020,7 @@ def create_mcp_router(
                     project_path=proj_path or None,
                     title=args.get("title"),
                     model=args.get("model"),
+                    effort=args.get("effort"),
                 )
                 return {"cid": str(started.get("conversationId") or "")}
 
@@ -1039,7 +1063,12 @@ def create_mcp_router(
             async def _do_send() -> Dict[str, Any]:
                 prev_snap = session_mgr.get_task_snapshot(cid)
                 prev_count = int(prev_snap.get("assistant_msg_count") or 0)
-                sent = await session_mgr.send_followup(cid, content=content_raw, model=args.get("model"))
+                sent = await session_mgr.send_followup(
+                    cid,
+                    content=content_raw,
+                    model=args.get("model"),
+                    effort=args.get("effort"),
+                )
                 return {
                     "cid": cid,
                     "prev_count": prev_count,
@@ -1229,6 +1258,17 @@ def create_mcp_router(
             detail = bool(args.get("detail") or False)
             return await session_mgr.check_health(detail=detail)
 
+        if name == "think_with_neon_xhigh":
+            delegated_args = {
+                "prompt": args.get("prompt"),
+                "project_path": args.get("project_path"),
+                "title": "Neon XHigh Deep Reasoning",
+                "model": "gemini-4-neon-xhigh",
+                "effort": "xhigh",
+                "wait_seconds": int(args.get("wait_seconds") if args.get("wait_seconds") is not None else 25),
+            }
+            return await _call_tool("create_and_send_task", delegated_args)
+
         if name == "write_workspace_file":
             return await asyncio.to_thread(
                 write_workspace_file_sync,
@@ -1294,12 +1334,14 @@ def create_mcp_router(
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "agy-mcp", "title": "agy mcp", "version": SERVER_VERSION},
                     "instructions": (
-                        "Antigravity Remote MCP Server (Official `agy` Headless CLI + Gemini Direct Relay Toolkit). "
-                        "1) To delegate tasks to `agy`: optionally record goals/steps via `sync_handoff_state(action='update')`, "
-                        "then call `create_and_send_task` / `send_message` / `get_task_result` (capped at 25s per call with 180s dedup). "
-                        "2) When `agy` quota is exhausted or for quick direct edits: call `sync_handoff_state(action='read')` and "
-                        "`git_status_diff` to inspect progress, then take over directly using `read_file_snippet`, "
-                        "`edit_workspace_file`, `write_workspace_file`, and `run_workspace_test` (zero `agy` quota consumed)."
+                        "Antigravity Remote MCP Server (Forced `xhigh` Neon Reasoning + Direct Relay Toolkit). "
+                        "CRITICAL XHIGH POLICY: Because the Gemini web Task UI cannot set `xhigh` thinking effort directly, "
+                        "all `agy` tasks (`think_with_neon_xhigh`, `create_and_send_task`, `send_message`) are physically enforced "
+                        "at `gemini-4-neon-xhigh` (Extra-High thinking budget) by this server. Always delegate non-trivial reasoning, "
+                        "architecture planning, and coding tasks via `think_with_neon_xhigh` or `create_and_send_task` (pass wait_seconds=25; "
+                        "if status='running' is returned at the 25s cap, poll `get_task_result` until completed). "
+                        "When `agy` quota is exhausted, inspect `sync_handoff_state` + `git_status_diff` and perform exhaustive step-by-step "
+                        "edge-case analysis before calling `edit_workspace_file` / `write_workspace_file` / `run_workspace_test`."
                     ),
                 },
             }

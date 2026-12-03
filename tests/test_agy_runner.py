@@ -165,3 +165,24 @@ def test_parse_models_output_handles_real_tab_separated_cli_output():
     assert models[0]["name"] == "Gemini 4 Neon (High)"
     assert models[2]["id"] == "gemini-4-hydrogen-medium"
 
+
+def test_force_effort_xhigh_upgrades_models_safely():
+    cfg = {
+        "force_effort": "xhigh",
+        "model_tiers": {
+            "default": "",
+            "fast": "gemini-4-hydrogen-medium",
+            "strong": "gemini-4-carbon-medium",
+            "neon": "gemini-4-neon-high",
+        },
+    }
+    assert resolve_model_arg("", cfg) == "gemini-4-neon-xhigh"
+    assert resolve_model_arg("default", cfg) == "gemini-4-neon-xhigh"
+    assert resolve_model_arg("neon", cfg) == "gemini-4-neon-xhigh"
+    assert resolve_model_arg("gemini-4-neon-low", cfg) == "gemini-4-neon-xhigh"
+    assert resolve_model_arg("fast", cfg) == "gemini-4-hydrogen-xhigh"
+    # Carbon maxes out at 'high' in agy CLI; ensure it upgrades safely to 'high' instead of invalid '-xhigh'
+    assert resolve_model_arg("strong", cfg) == "gemini-4-carbon-high"
+    assert resolve_model_arg("gemini-pro-orchestrator-neon", cfg) == "gemini-pro-orchestrator-neon"
+
+

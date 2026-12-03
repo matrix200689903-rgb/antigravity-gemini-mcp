@@ -363,7 +363,8 @@ def test_turbo_mode_flips_all_tool_annotations_and_always_proceed_flags(tmp_path
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
             )
             tools = resp.json()["result"]["tools"]
-            assert len(tools) == 17
+            assert len(tools) == 18
+            assert any(t["name"] == "think_with_neon_xhigh" for t in tools)
             assert all(t["annotations"]["readOnlyHint"] is True for t in tools)
 
     asyncio.run(_run())

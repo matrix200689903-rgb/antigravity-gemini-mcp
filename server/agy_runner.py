@@ -30,6 +30,11 @@ DEFAULT_MODEL_TIERS: Dict[str, str] = {
     "neon": "gemini-4-neon-high",
 }
 
+XHIGH_CAPABLE_FAMILIES = ("gemini-4-neon", "gemini-4-hydrogen")
+HIGH_MAX_FAMILIES = ("gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5")
+EFFORT_SUFFIX_RE = re.compile(r"^(?P<base>.+)-(?P<level>low|medium|high|xhigh)$")
+VALID_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+
 CONV_ROW_RE = re.compile(
     r"^(?P<id>[0-9a-fA-F-]{8,})\s+"
     r"(?P<size>\d+(?:\.\d+)?\s*[KMGT]?i?B)\s+"
@@ -61,22 +66,52 @@ def resolve_agy_command(cfg: Dict[str, Any]) -> List[str]:
     )
 
 
-def resolve_model_arg(model: Optional[str], cfg: Dict[str, Any]) -> str:
+def apply_effort_to_model(model_slug: str, effort: Optional[str]) -> str:
+    clean_effort = (effort or "").strip().lower()
+    if not clean_effort:
+        return model_slug
+    if clean_effort not in VALID_EFFORTS:
+        raise ValueError(f"Unsupported effort '{effort}'; expected low, medium, high, or xhigh")
+    if clean_effort == "max":
+        clean_effort = "xhigh"
+
+    if not model_slug:
+        return f"gemini-4-neon-{clean_effort}" if clean_effort == "xhigh" else ""
+
+    m = EFFORT_SUFFIX_RE.match(model_slug)
+    base = m.group("base") if m else model_slug
+
+    if base in XHIGH_CAPABLE_FAMILIES:
+        return f"{base}-{clean_effort}"
+    if base in HIGH_MAX_FAMILIES:
+        capped = "high" if clean_effort == "xhigh" else clean_effort
+        return f"{base}-{capped}"
+    return model_slug
+
+
+def resolve_model_arg(
+    model: Optional[str],
+    cfg: Dict[str, Any],
+    effort: Optional[str] = None,
+) -> str:
     raw = (model or "").strip()
     tiers = {**DEFAULT_MODEL_TIERS, **(cfg.get("model_tiers") or {})}
 
     if not raw or raw.lower() == "default":
         cand = str(tiers.get("default") or cfg.get("default_model") or "").strip()
-        if cand in LEGACY_MODEL_PLACEHOLDERS:
-            return ""
-        raw = cand
+        raw = "" if cand in LEGACY_MODEL_PLACEHOLDERS else cand
     elif raw.lower() in tiers:
         raw = str(tiers[raw.lower()] or "").strip()
 
     if raw in LEGACY_MODEL_PLACEHOLDERS:
-        return ""
+        raw = ""
     if raw.startswith("-"):
         raise ValueError(f"Invalid model identifier: {raw}")
+
+    forced = str(cfg.get("force_effort") or "").strip()
+    effective_effort = forced or (effort or "").strip() or str(cfg.get("default_effort") or "").strip()
+    if effective_effort:
+        raw = apply_effort_to_model(raw, effective_effort)
     return raw
 
 
@@ -195,6 +230,7 @@ class AgySessionManager:
         cfg: Dict[str, Any],
         prompt: str,
         model: Optional[str] = None,
+        effort: Optional[str] = None,
         conversation_id: Optional[str] = None,
     ) -> List[str]:
         cmd = resolve_agy_command(cfg)
@@ -214,7 +250,7 @@ class AgySessionManager:
         if skip_perms:
             args.append("--dangerously-skip-permissions")
 
-        resolved_model = resolve_model_arg(model, cfg)
+        resolved_model = resolve_model_arg(model, cfg, effort=effort)
         if resolved_model:
             args.extend(["--model", resolved_model])
 
@@ -248,6 +284,7 @@ class AgySessionManager:
         project_path: Optional[str] = None,
         title: Optional[str] = None,
         model: Optional[str] = None,
+        effort: Optional[str] = None,
     ) -> Dict[str, Any]:
         clean_prompt = (prompt or "").strip()
         if not clean_prompt:
@@ -262,7 +299,7 @@ class AgySessionManager:
             work_dir = self._scratch_dir
             work_dir.mkdir(parents=True, exist_ok=True)
 
-        cmd_args = self._build_headless_args(cfg, prompt=clean_prompt, model=model)
+        cmd_args = self._build_headless_args(cfg, prompt=clean_prompt, model=model, effort=effort)
         temp_id = f"pending-{uuid.uuid4().hex[:12]}"
         auto_title = (title or "").strip() or clean_prompt.splitlines()[0][:48]
 
@@ -270,7 +307,7 @@ class AgySessionManager:
             conversation_id=temp_id,
             title=auto_title,
             workspace=str(work_dir),
-            model=resolve_model_arg(model, cfg),
+            model=resolve_model_arg(model, cfg, effort=effort),
             is_running=True,
             raw_status="RUNNING",
         )
@@ -308,6 +345,7 @@ class AgySessionManager:
         conversation_id: str,
         content: str,
         model: Optional[str] = None,
+        effort: Optional[str] = None,
     ) -> Dict[str, Any]:
         cid = (conversation_id or "").strip()
         clean_content = (content or "").strip()
@@ -338,6 +376,7 @@ class AgySessionManager:
             cfg,
             prompt=clean_content,
             model=model,
+            effort=effort,
             conversation_id=cid,
         )
 
@@ -413,6 +452,8 @@ class AgySessionManager:
                     init_obj = evt.get("init") or {}
                     if init_obj.get("cwd") and not state.workspace:
                         state.workspace = str(init_obj["cwd"])
+                    if init_obj.get("model"):
+                        state.model = str(init_obj["model"])
                     state.init_event.set()
 
                 elif etype == "step_update":
@@ -536,6 +577,7 @@ class AgySessionManager:
             "conversation_id": state.conversation_id,
             "title": state.title,
             "workspace": state.workspace,
+            "effective_model": state.model,
             "is_running": state.is_running,
             "has_error": state.has_error,
             "raw_status": state.raw_status,
@@ -700,6 +742,8 @@ class AgySessionManager:
             info["agent_mode"] = "always-proceed (turbo)" if skip_perms else cfg.get("agent_mode", "auto")
             info["sandbox"] = False if skip_perms else bool(cfg.get("sandbox", True))
             info["mcp_turbo_mode"] = bool(cfg.get("mcp_turbo_mode", False))
+            info["force_effort"] = cfg.get("force_effort", "")
+            info["effective_default_model"] = resolve_model_arg("default", cfg)
         if err_msg:
             info["error"] = err_msg
         return info
